@@ -35,6 +35,7 @@ from gridplayer.widgets.video_overlay_buttons import (
     OverlayCellBiggerButton,
     OverlayCellSizeButton,
     OverlayCellSmallerButton,
+    OverlayDownloadButton,
     OverlayExitButton,
     OverlayFillSpaceButton,
     OverlayFitVideoButton,
@@ -132,6 +133,7 @@ class OverlayBlock(QWidget):
     exit_clicked = pyqtSignal()
     play_pause_clicked = pyqtSignal()
     mute_unmute_clicked = pyqtSignal()
+    download_clicked = pyqtSignal()
 
     # a bookmark's marker clicked, by the bookmark's time
     bookmark_clicked = pyqtSignal(tuple)
@@ -171,6 +173,7 @@ class OverlayBlock(QWidget):
         self._is_on_chrome = False
         self._last_position = (0, 0)
         self._volume_button_wanted = True
+        self._download_state = "hidden"
         self._cell_size_wanted = False
         self._cell_size_picker_wanted = False
         self._tile_buttons_wanted = False
@@ -217,6 +220,7 @@ class OverlayBlock(QWidget):
             (self.label_list_window, False),
             (self.label_progress, False),
             (self.progress_bar, False),
+            (self.download_button, False),
             (self.play_button, False),
             (self.stop_button, False),
             (self.retry_button, False),
@@ -247,6 +251,7 @@ class OverlayBlock(QWidget):
             (self.progress_bar.position_changed, self.emit_position),
             (self.volume_button.clicked, self.mute_unmute),
             (self.volume_bar.position_changed, self.emit_volume_position),
+            (self.download_button.clicked, self.download_clicked),
             (self.play_button.clicked, self.play_pause),
             (self.stop_button.clicked, self.stop_clicked),
             (self.retry_button.clicked, self.retry_clicked),
@@ -337,15 +342,28 @@ class OverlayBlock(QWidget):
         self.top_bar.addLayout(self.title_bar)
         self.top_bar.addLayout(self.info_bar)
 
+        self.download_bar = QVBoxLayout()
+        self.download_button = OverlayDownloadButton(parent=self)
+        self.download_bar.addStretch()
+        self.download_bar.addWidget(self.download_button)
+
         self.right_bar = QVBoxLayout()
 
         self.middle.addStretch()
+        self.middle.addLayout(self.download_bar)
         self.middle.addLayout(self.right_bar)
 
         self.volume_bar = OverlayVolumeBar(parent=self)
+        self.volume_bar_spacer = QWidget(parent=self)
+        self.volume_bar_spacer.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents
+        )
+        self.volume_bar_spacer.setFixedSize(self.volume_bar.minimumWidth(), 0)
+        self.volume_bar_spacer.hide()
 
         self.right_bar.addStretch()
         self.right_bar.addWidget(self.volume_bar, 1)
+        self.right_bar.addWidget(self.volume_bar_spacer)
 
         self.play_pause_button = OverlayPlayPauseButton(parent=self)
         self.label_progress = OverlayShortLabel(parent=self)
@@ -803,11 +821,25 @@ class OverlayBlock(QWidget):
         self._volume_button_wanted = is_visible
         self._sync_volume_chrome()
 
+    @pyqtSlot(str)
+    def set_download_state(self, state: str):
+        self._download_state = state
+        self.download_button.set_download_state(state)
+        self._sync_download_chrome()
+
+    def _sync_download_chrome(self):
+        is_wanted = self._mode is OverlayMode.VIDEO and self._download_state != "hidden"
+        self._set_wanted((self.download_button, is_wanted))
+
     def _sync_volume_chrome(self):
         is_wanted = self._mode is OverlayMode.VIDEO and self._volume_button_wanted
         self._set_wanted(
             (self.volume_button, is_wanted),
             (self.volume_bar, is_wanted and not self.volume_button.is_off),
+            (
+                self.download_button,
+                self._mode is OverlayMode.VIDEO and self._download_state != "hidden",
+            ),
         )
 
     def _set_wanted(self, *wanted: tuple[QWidget, bool]):
@@ -850,6 +882,11 @@ class OverlayBlock(QWidget):
 
         for widget in self._fitted_controls():
             widget.setVisible(self._is_shown(widget, left_out))
+        self.volume_bar_spacer.setVisible(
+            not self.download_button.isHidden()
+            and not self.volume_button.isHidden()
+            and self.volume_bar.isHidden()
+        )
         self.progress_bar_placeholder.setVisible(self.progress_bar.isHidden())
         self.control_widget.setVisible(self._is_chrome_visible and is_fitting)
 
@@ -861,6 +898,7 @@ class OverlayBlock(QWidget):
 
         return [
             (self.label_progress,),
+            (self.download_button,),
             self._cell_size_buttons(),
             (self.list_place_button,),
             (self.volume_button, self.volume_bar),
@@ -884,7 +922,12 @@ class OverlayBlock(QWidget):
             *cell_size,
         )
 
-        return [(self.volume_bar,), self._info_row(), title_row]
+        return [
+            (self.download_button,),
+            (self.volume_bar,),
+            self._info_row(),
+            title_row,
+        ]
 
     def _place_exit_button(self, is_in_bottom_row: bool):
         row = self.bottom_bar if is_in_bottom_row else self.title_bar
@@ -920,6 +963,7 @@ class OverlayBlock(QWidget):
         return (
             *self._title_row(),
             *self._info_row(),
+            self.download_button,
             self.volume_bar,
             *self._bottom_row(),
         )
@@ -966,7 +1010,7 @@ class OverlayBlock(QWidget):
                 row(self.info_bar, self._info_row()),
             ),
         )
-        middle = row(self.right_bar, (self.volume_bar,))
+        middle = row(self.middle, (self.download_button, self.volume_bar))
         # the bar or, with none, the room kept in its place, a gap apart
         is_bar_shown = self._is_shown(self.progress_bar, left_out)
         filler = () if is_bar_shown else (self.progress_bar_placeholder,)

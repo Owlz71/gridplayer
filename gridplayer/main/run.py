@@ -30,10 +30,12 @@ def run_app():
         return 1
 
     from gridplayer.player import Player
+    from gridplayer.utils import stream_cache
     from gridplayer.utils.browser_cookies import read_again_on_start
 
     # before the first video is opened, which waits for them a moment
     read_again_on_start()
+    stream_cache.prune_expired_in_background(include_orphans=True)
 
     player = Player()
     app.installEventFilter(player)

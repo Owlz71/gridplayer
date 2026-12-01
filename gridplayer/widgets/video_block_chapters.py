@@ -43,6 +43,10 @@ class ChapterControl(VideoBlockPart):
     def all(self) -> tuple[Chapter, ...]:
         return self._chapters
 
+    @property
+    def site_chapters(self) -> tuple[Chapter, ...]:
+        return self._site_chapters
+
     def set_site_chapters(self, chapters: tuple[Chapter, ...]):
         """What the site lists, as the URL resolved; none for a video that
         may not be the one it was listed for."""

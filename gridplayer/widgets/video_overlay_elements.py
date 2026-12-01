@@ -11,6 +11,7 @@ from PyQt6.QtGui import (
     QFontMetrics,
     QGuiApplication,
     QImage,
+    QLinearGradient,
     QPainter,
     QPainterPath,
     QPalette,
@@ -28,14 +29,21 @@ from gridplayer.utils.drop_zone import DropIndicator
 from gridplayer.utils.qt import translate
 from gridplayer.utils.time_txt import ms_time_txt
 
-# The overlay's boxes over a video: the fill lets the picture through, what
-# is written and drawn on it does not, and a soft shadow round each box gives
-# it an edge over a picture as light as the fill itself.
-BOX_FILL_ALPHA = 0.7
-BOX_RADIUS = 4.0
-BOX_SHADOW_RINGS = 4
+# The overlay's boxes over a video: low-opacity Liquid Glass surfaces with
+# top specular sheen, refractive 1px highlight rim, and a soft ambient shadow
+# so controls stay crisp yet unobtrusive over any video frame.
+BOX_FILL_ALPHA = 0.36
+BOX_HOVER_FILL_ALPHA = 0.56
+BOX_RADIUS = 10.0
+BOX_SHADOW_RINGS = 5
 BOX_SHADOW_DROP = 1
-BOX_SHADOW_ALPHA = 0.45
+BOX_SHADOW_ALPHA = 0.26
+
+# Neutral smoked dark glass used when a cell keeps the default white overlay
+# colour: translucent obsidian with bright white icons and specular highlights.
+_LIQUID_GLASS_FILL = QColor(20, 22, 24)
+_LIQUID_GLASS_HOVER_FILL = QColor(44, 48, 56)
+_LIQUID_GLASS_TEXT = QColor(248, 250, 252)
 
 # how far round a box its shadow reaches, for what is painted again with it
 BOX_SHADOW_MARGIN = BOX_SHADOW_RINGS + BOX_SHADOW_DROP + 1
@@ -44,15 +52,11 @@ BOX_SHADOW_MARGIN = BOX_SHADOW_RINGS + BOX_SHADOW_DROP + 1
 # through about it: this much of its inside drawn as its shadow would be
 OPAQUE_RING_EDGE = 1
 
-# The bars' colours: pure red and blue glare over a video and in a window
-# alike, so quieter ones, readable over a light picture and a dark one; green
-# where the overlay's own colour is reddish. What is ahead, up to the mouse,
-# in the blue faded this much of the way to the box's colour: a grey there
-# came out as grey as the see-through box over a dark picture.
-BAR_PROGRESS_COLOR = "#d14747"
-BAR_PROGRESS_COLOR_ON_RED = "#47d147"
-BAR_SELECT_COLOR = "#4775d1"
-BAR_AHEAD_FADE = 0.4
+# Modern vibrant bar accents that stay readable over both dark and bright video.
+BAR_PROGRESS_COLOR = "#ec5b70"
+BAR_PROGRESS_COLOR_ON_RED = "#34d399"
+BAR_SELECT_COLOR = "#3b82f6"
+BAR_AHEAD_FADE = 0.35
 
 # A chapter is marked the way mpv marks it: a wedge cut into the top and the
 # bottom edge of the bar, which leaves the middle of it to the loop marks'
@@ -582,24 +586,44 @@ class OverlayWidget(QWidget):
 
         return cached[2], cached[3]
 
+    def box_radius(self) -> float:
+        """Corner radius for this control's glass surface."""
+
+        return BOX_RADIUS
+
     def box_path(self, inset: float = 0.0) -> QPainterPath:
-        """Its box's outline: rounded but on the opaque overlay. Inset, for a
-        rim drawn along the inside of it."""
+        """Its box's outline: pill/squircle rounded, square on opaque overlay."""
 
         rect = self.box_rect().adjusted(inset, inset, -inset, -inset)
 
         if self._is_solid:
             return _rounded_rect_path(rect, 0)
 
-        return _rounded_rect_path(rect, max(BOX_RADIUS - inset, 0))
+        max_radius = min(rect.width(), rect.height()) / 2.0
+        radius = min(max(self.box_radius() - inset, 0.0), max(max_radius, 0.0))
+        return _rounded_rect_path(rect, radius)
+
+    def _uses_smoked_glass(self) -> bool:
+        """Default white overlay switches to smoked translucent Liquid Glass."""
+
+        return (
+            not self._is_on_chrome
+            and not self._is_solid
+            and self._color.rgb() == QColor(Qt.GlobalColor.white).rgb()
+        )
 
     @property
     def fill_color(self) -> QColor:
-        """What its box is filled with: the video's colour, letting the
-        picture through; over a cell with no picture, the theme's base."""
+        """What its box is filled with: translucent Liquid Glass over video,
+        or the theme's base over a cell with no picture."""
 
         if self._is_on_chrome:
             return _theme_color(QPalette.ColorRole.Base)
+
+        if self._uses_smoked_glass():
+            color = QColor(_LIQUID_GLASS_FILL)
+            color.setAlphaF(BOX_FILL_ALPHA)
+            return color
 
         color = QColor(self.color)
 
@@ -615,6 +639,9 @@ class OverlayWidget(QWidget):
         if self._is_on_chrome:
             return _theme_color(QPalette.ColorRole.Text)
 
+        if self._uses_smoked_glass():
+            return QColor(_LIQUID_GLASS_TEXT)
+
         return self.color_contrast
 
     @property
@@ -627,8 +654,13 @@ class OverlayWidget(QWidget):
         if self._is_solid:
             return self.color_contrast_mid
 
+        if self._uses_smoked_glass():
+            color = QColor(_LIQUID_GLASS_HOVER_FILL)
+            color.setAlphaF(BOX_HOVER_FILL_ALPHA)
+            return color
+
         color = QColor(self.color_contrast)
-        color.setAlphaF(BOX_FILL_ALPHA)
+        color.setAlphaF(BOX_HOVER_FILL_ALPHA)
 
         return color
 
@@ -637,17 +669,56 @@ class OverlayWidget(QWidget):
         if self._is_on_chrome:
             return _theme_color(QPalette.ColorRole.Text)
 
+        if self._uses_smoked_glass():
+            return QColor(Qt.GlobalColor.white)
+
         return QColor(self.color)
 
-    def paint_box(self, painter: QPainter, fill: QColor | None = None):
-        """Its box, filled. Its edge is the shadow round it, the same over a
-        cell with no picture as over a video, for the box to look as large:
-        a line inside its edge makes it look smaller."""
+    def paint_box(
+        self,
+        painter: QPainter,
+        fill: QColor | None = None,
+        *,
+        is_hovered: bool = False,
+    ):
+        """Liquid Glass surface: low-opacity tinted body, top-to-bottom
+        specular sheen, and a crisp 1px refractive glass rim."""
 
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, not self._is_solid)
+        path = self.box_path()
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.fillPath(self.box_path(), self.fill_color if fill is None else fill)
+        painter.fillPath(path, self.fill_color if fill is None else fill)
+
+        if not self._is_solid and not self._is_on_chrome:
+            rect = self.box_rect()
+            if rect.height() > 2:
+                # Subtle top specular highlight & bottom caustic reflection
+                sheen = QLinearGradient(
+                    rect.left(), rect.top(), rect.left(), rect.bottom()
+                )
+                top_alpha = 68 if is_hovered else 48
+                mid_alpha = 12 if is_hovered else 6
+                bot_alpha = 26 if is_hovered else 16
+                sheen.setColorAt(0.0, QColor(255, 255, 255, top_alpha))
+                sheen.setColorAt(0.42, QColor(255, 255, 255, mid_alpha))
+                sheen.setColorAt(1.0, QColor(255, 255, 255, bot_alpha))
+                painter.fillPath(path, sheen)
+
+                # Crisp 1px refractive edge rim
+                rim = QLinearGradient(
+                    rect.left(), rect.top(), rect.left(), rect.bottom()
+                )
+                rim_top = 155 if is_hovered else 118
+                rim_mid = 54 if is_hovered else 36
+                rim_bot = 88 if is_hovered else 62
+                rim.setColorAt(0.0, QColor(255, 255, 255, rim_top))
+                rim.setColorAt(0.5, QColor(255, 255, 255, rim_mid))
+                rim.setColorAt(1.0, QColor(255, 255, 255, rim_bot))
+                painter.setPen(QPen(QBrush(rim), 1.0))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawPath(self.box_path(inset=0.5))
+
         painter.restore()
 
     def opaque_shape(self) -> QRegion:
@@ -1157,7 +1228,23 @@ class OverlayShortLabelFloating(OverlayShortLabel):
             # twice where they meet
             painter.save()
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            painter.fillPath(self.box_path(), self.fill_color)
+            path = self.box_path()
+            painter.fillPath(path, self.fill_color)
+            sheen = QLinearGradient(
+                text_box.left(), text_box.top(), text_box.left(), text_box.bottom()
+            )
+            sheen.setColorAt(0.0, QColor(255, 255, 255, 48))
+            sheen.setColorAt(0.45, QColor(255, 255, 255, 8))
+            sheen.setColorAt(1.0, QColor(255, 255, 255, 18))
+            painter.fillPath(path, sheen)
+            rim = QLinearGradient(
+                text_box.left(), text_box.top(), text_box.left(), text_box.bottom()
+            )
+            rim.setColorAt(0.0, QColor(255, 255, 255, 125))
+            rim.setColorAt(1.0, QColor(255, 255, 255, 55))
+            painter.setPen(QPen(QBrush(rim), 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(path)
             painter.restore()
 
         painter.setPen(self.text_color)
@@ -1394,10 +1481,12 @@ class OverlayBar(OverlayWidget):
     def color_progress(self):
         is_color_reddish = 0 <= self.color.hue() <= 50 or 310 <= self.color.hue() <= 360
 
-        if is_color_reddish:
-            return QColor(BAR_PROGRESS_COLOR_ON_RED)
-
-        return QColor(BAR_PROGRESS_COLOR)
+        color = QColor(
+            BAR_PROGRESS_COLOR_ON_RED if is_color_reddish else BAR_PROGRESS_COLOR
+        )
+        if not self._is_solid and not self._is_on_chrome:
+            color.setAlphaF(0.80)
+        return color
 
     @property
     def color_select(self):
@@ -2128,7 +2217,7 @@ class OverlayVolumeBar(OverlayBar):
 
 
 class OverlayBorder(OverlayWidget):
-    border_width = 5
+    border_width = 3
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)

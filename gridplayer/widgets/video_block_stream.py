@@ -10,6 +10,7 @@ a dub served as a ladder of its own is here, as it takes a reload.
 import dataclasses
 import time
 
+from PyQt6 import sip
 from PyQt6.QtCore import QTimer
 
 from gridplayer.dialogs.input_dialog import QCustomSpinboxInput
@@ -26,6 +27,8 @@ from gridplayer.models.stream import (
     Streams,
     short_quality_name,
 )
+from gridplayer.models.video import is_http_url
+from gridplayer.utils import stream_cache
 from gridplayer.utils.qt import translate
 from gridplayer.utils.video_errors import ProxyFailure
 from gridplayer.vlc_player.static import MediaInput, StreamAudio
@@ -64,6 +67,11 @@ class StreamControl(VideoBlockPart):
         # that turns seeks down; see SEEK_RETRIES in video_block
         self.is_adaptive = False
 
+        # stream available for manual local download (button click or E key)
+        self._cache_candidate = None
+        # source URL when playing directly from the local stream cache
+        self._cached_url: str | None = None
+
         self._adapt_timer = QTimer(block)
         self._adapt_timer.setSingleShot(True)
         self._adapt_timer.timeout.connect(self._adapt)
@@ -76,6 +84,133 @@ class StreamControl(VideoBlockPart):
         afresh, or let go of."""
 
         self._adapt_timer.stop()
+
+    def forget_cache_candidate(self):
+        self._cache_candidate = None
+        self._cached_url = None
+        self.sync_download_state()
+
+    def mark_playing_cached(self, url: str):
+        self._cache_candidate = None
+        self._cached_url = url
+        self.sync_download_state()
+
+    @property
+    def can_download(self) -> bool:
+        return self.download_state() != "hidden"
+
+    def download_state(self) -> str:
+        """Current state for the floating download button."""
+
+        if self._cached_url is not None:
+            return "cached"
+
+        if self._cache_candidate is None or self._block.is_live:
+            return "hidden"
+
+        url, stream, _ = self._cache_candidate
+        if stream.protocol in stream_cache._UNSUPPORTED_PROTOCOLS:
+            return "hidden"
+
+        if stream_cache.is_downloading(url):
+            return "downloading"
+
+        if stream_cache.has_valid_entry(url, ignore_enabled=True):
+            return "cached"
+
+        return "idle"
+
+    def sync_download_state(self):
+        signal = getattr(self._block, "download_state_change", None)
+        if signal is not None:
+            signal.emit(self.download_state())
+
+    def maybe_cache_current(self):
+        """Update download availability once playback initializes.
+
+        Streams are no longer saved automatically; users trigger download
+        explicitly via the floating download button or shortcut E.
+        """
+
+        if self._block.is_live:
+            self._cache_candidate = None
+
+        self.sync_download_state()
+
+    def download_current(self) -> bool:
+        """Manually download the current stream into the configured cache folder."""
+
+        if self._cached_url is not None:
+            self._block.info_change.emit(
+                translate("Video Info", "Already saved locally")
+            )
+            self.sync_download_state()
+            return False
+
+        if self._cache_candidate is None or self._block.is_live:
+            self.sync_download_state()
+            return False
+
+        url, stream, headers = self._cache_candidate
+        if stream.protocol in stream_cache._UNSUPPORTED_PROTOCOLS:
+            self.sync_download_state()
+            return False
+
+        if stream_cache.has_valid_entry(url, ignore_enabled=True):
+            self._block.info_change.emit(
+                translate("Video Info", "Already saved locally")
+            )
+            self.sync_download_state()
+            return False
+
+        if stream_cache.is_downloading(url):
+            self._block.info_change.emit(translate("Video Info", "Downloading…"))
+            self.sync_download_state()
+            return False
+
+        block = self._block
+
+        def _notify_done(ok: bool) -> None:
+            if not isinstance(block, object):
+                return
+            try:
+                if hasattr(block, "isVisible") and sip.isdeleted(block):
+                    return
+            except TypeError:
+                pass
+            finished = getattr(block, "_stream_download_finished", None)
+            if finished is not None:
+                finished.emit(url, ok)
+
+        started = stream_cache.enqueue_download(
+            url=url,
+            stream=stream,
+            headers=headers,
+            title=self._block._default_title or url,
+            chapters=self._block.chapters.site_chapters,
+            duration_ms=self._block.site_length_ms,
+            force=True,
+            on_done=_notify_done,
+        )
+
+        if started:
+            self._block.info_change.emit(translate("Video Info", "Downloading…"))
+        else:
+            self._block.info_change.emit(translate("Video Info", "Download failed"))
+
+        self.sync_download_state()
+        return started
+
+    def on_download_finished(self, url: str, ok: bool) -> None:
+        if self._block.is_closing:
+            return
+        if self._cache_candidate is not None and self._cache_candidate[0] == url:
+            self._block.info_change.emit(
+                translate("Video Info", "Saved locally")
+                if ok
+                else translate("Video Info", "Download failed")
+            )
+        self.sync_download_state()
 
     def proxy_failure(self) -> ProxyFailure | None:
         failures = [
@@ -375,9 +510,27 @@ class StreamControl(VideoBlockPart):
             url = stream.url
             self._proxied_urls = ()
             self._sound_url = None
+            cache_stream = stream
         else:
             stream = self._with_audio_language(stream)
+            cache_stream = stream
             url, stream_audio = self._add_to_proxy(self._with_origin(stream, quality))
+
+        self._cached_url = None
+        source_url = self._block.played_uri
+        if (
+            not self._block.is_live
+            and isinstance(source_url, str)
+            and is_http_url(source_url)
+        ):
+            self._cache_candidate = (
+                source_url,
+                cache_stream,
+                dict(self._block._item_headers),
+            )
+        else:
+            self._cache_candidate = None
+        self.sync_download_state()
 
         self._loaded_at = time.monotonic()
 

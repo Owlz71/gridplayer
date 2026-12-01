@@ -12,6 +12,7 @@ from gridplayer.models.resolver_patterns import ResolverPatterns
 from gridplayer.models.video import is_http_url
 from gridplayer.params.static import URLResolver
 from gridplayer.settings import Settings
+from gridplayer.utils import stream_cache
 from gridplayer.utils.list_errors import host_of
 from gridplayer.utils.list_progress import ReadingStopped, Throttled, reading_txt
 from gridplayer.utils.misc import is_url
@@ -160,7 +161,7 @@ class VideoURLResolverWorker(QObject):
 
             self.link_read.emit(url)
 
-            if not is_http_url(url):
+            if not is_http_url(url) or stream_cache.has_valid_entry(url):
                 return None
 
         progress = Throttled(self._tell_reading, stop=self.stop)
@@ -319,8 +320,8 @@ class VideoURLResolver(QObject):
             self.error.emit()
 
     def _on_link_read(self, link):
-        # a file, or a stream the player opens itself: done here
-        if not is_http_url(link):
+        # a file, a cached stream, or a stream the player opens itself: done here
+        if not is_http_url(link) or stream_cache.has_valid_entry(link):
             self._is_busy = False
 
         if not self._is_closed:

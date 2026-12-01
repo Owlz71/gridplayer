@@ -4,6 +4,7 @@ from gridplayer.params.settings_fields import choices
 from gridplayer.params.settings_fields.kinds import (
     CheckboxField,
     ComboField,
+    PathField,
     ResolverPatternsField,
     SettingField,
     SpinField,
@@ -19,6 +20,11 @@ from gridplayer.params.sponsorblock import (
 )
 from gridplayer.params.static import ProxyMode
 from gridplayer.utils.qt import translate
+from gridplayer.utils.stream_cache import (
+    MAX_RETENTION_DAYS,
+    default_stream_cache_dir,
+    stream_cache_dir,
+)
 
 # a request nobody is waiting on any more; longer than this and the
 # video has given up on its own account
@@ -48,6 +54,49 @@ STREAMING_FIELDS: tuple[SettingField, ...] = (
         ),
     ),
     ResolverPatternsField(settings_key="streaming/resolver_patterns"),
+    CheckboxField(
+        settings_key="streaming/cache_enabled",
+        label=translate("SettingsDialog", "Use local stream cache"),
+        tooltip=translate(
+            "SettingsDialog",
+            "Replay streams you have downloaded locally from disk with no network"
+            " traffic. Streams are only saved when you click the download button or"
+            " press E.",
+        ),
+    ),
+    SpinField(
+        settings_key="streaming/cache_retention_days",
+        label=translate("SettingsDialog", "Keep for"),
+        minimum=0,
+        maximum=MAX_RETENTION_DAYS,
+        special_text=translate("SettingsDialog", "Forever"),
+        suffix=translate("SettingsDialog", "(days)"),
+        enabled_when=When("streaming/cache_enabled"),
+        tooltip=translate(
+            "SettingsDialog",
+            "Automatically delete cached streams that have not been played for this"
+            " many days. Set to Forever to keep them until cleared manually.",
+        ),
+    ),
+    PathField(
+        settings_key="streaming/cache_dir",
+        label=translate("SettingsDialog", "Folder"),
+        placeholder=translate("SettingsDialog", "In the cache folder"),
+        #: title of the window for picking where cached streams are saved
+        browse_title=translate("SettingsDialog", "Stream cache folder"),
+        start_dir=stream_cache_dir,
+        tooltip=lambda: str(default_stream_cache_dir()),
+    ),
+    CheckboxField(
+        settings_key="streaming/clipboard_watch",
+        label=translate("SettingsDialog", "Auto-play copied video stream links"),
+        tooltip=translate(
+            "SettingsDialog",
+            "Automatically detect direct video and streaming URLs (such as .mp4,"
+            " .m3u8, .mpd, rtsp://) copied to the clipboard and open them in a new"
+            " grid cell.",
+        ),
+    ),
     CheckboxField(
         settings_key="cookies/enabled",
         label=translate("SettingsDialog", "Use cookies"),

@@ -59,6 +59,16 @@ class WindowStateManager(ManagerBase):
         # asked to quit rather than to close, which the tray may take
         self._is_quitting = False
 
+        self._stay_on_top = not env.IS_LINUX and bool(
+            Settings().get("player/stay_on_top")
+        )
+        self._screen_watcher_connected = False
+
+        self._topmost_timer = QTimer(self)
+        self._topmost_timer.setSingleShot(True)
+        self._topmost_timer.setInterval(60)
+        self._topmost_timer.timeout.connect(self._apply_win32_topmost)
+
         self._quit_watcher = None
 
     def init(self):
@@ -66,7 +76,7 @@ class WindowStateManager(ManagerBase):
         self.parent().resize(QSize(*PLAYER_INITIAL_SIZE))
 
         # Linux has window manager for this, the flag doesn't work there anyway
-        if not env.IS_LINUX and Settings().get("player/stay_on_top"):
+        if self._stay_on_top:
             self.parent().setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
 
         self._ctx.is_maximized_pre_fullscreen = all(
@@ -98,6 +108,9 @@ class WindowStateManager(ManagerBase):
     def event_map(self):
         return {
             QEvent.Type.WindowStateChange: self.changeEvent,
+            QEvent.Type.WindowActivate: self._schedule_win32_topmost,
+            QEvent.Type.Move: self._schedule_win32_topmost,
+            QEvent.Type.Resize: self._schedule_win32_topmost,
             QEvent.Type.Close: self.closeEvent,
             QEvent.Type.Show: self.showEvent,
         }
@@ -110,6 +123,9 @@ class WindowStateManager(ManagerBase):
             "quit": self.cmd_quit,
             "fullscreen": self.cmd_fullscreen,
             "is_fullscreen": self.parent().isFullScreen,
+            "stay_on_top": self.toggle_stay_on_top,
+            "is_stay_on_top": self.is_stay_on_top,
+            "is_stay_on_top_available": self.is_stay_on_top_available,
             "activate_window": self.activate_window,
             "toggle_window": self.toggle_window,
             "is_window_away": self.is_window_away,
@@ -133,12 +149,75 @@ class WindowStateManager(ManagerBase):
             QTimer.singleShot(0, lambda: self._minimize_to_tray(old_state))
 
         self._update_away()
+        self._schedule_win32_topmost()
 
     def showEvent(self, event):
         if event.spontaneous():
+            self._schedule_win32_topmost()
             return
 
         self.apply_taskbar(is_showing=True)
+        self._connect_screen_watcher()
+        self._apply_win32_topmost()
+        self._schedule_win32_topmost()
+
+    def is_stay_on_top_available(self) -> bool:
+        return not env.IS_LINUX
+
+    def is_stay_on_top(self) -> bool:
+        return self._stay_on_top
+
+    def toggle_stay_on_top(self):
+        if env.IS_LINUX:
+            return
+        value = not self._stay_on_top
+        Settings().set("player/stay_on_top", value)
+        self.set_stay_on_top(value)
+
+    def set_stay_on_top(self, is_on_top: bool):
+        if env.IS_LINUX:
+            return
+        self._stay_on_top = bool(is_on_top)
+        if env.IS_WINDOWS:
+            self._apply_win32_topmost()
+            return
+
+        window = self.parent()
+        was_visible = window.isVisible()
+        window.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, self._stay_on_top)
+        if was_visible:
+            window.show()
+
+    def _connect_screen_watcher(self):
+        if not env.IS_WINDOWS or self._screen_watcher_connected:
+            return
+        handle = self.parent().windowHandle()
+        if handle is None:
+            return
+        handle.screenChanged.connect(self._on_screen_changed)
+        self._screen_watcher_connected = True
+
+    def _on_screen_changed(self, _screen=None):
+        self._schedule_win32_topmost()
+
+    def _schedule_win32_topmost(self, _event=None):
+        if not env.IS_WINDOWS:
+            return
+        window = self.parent()
+        if window is None or not window.isVisible():
+            return
+        if self._stay_on_top or window.isFullScreen():
+            self._topmost_timer.start()
+
+    def _apply_win32_topmost(self):
+        if not env.IS_WINDOWS:
+            return
+        window = self.parent()
+        if window is None or not window.isVisible() or window.isMinimized():
+            return
+        from gridplayer.utils.win32_window import set_window_topmost
+
+        set_window_topmost(window, self._stay_on_top or window.isFullScreen())
 
     def closeEvent(self, event):
         if not self._is_quitting and self._is_close_to_tray() and self.hide_to_tray():
@@ -190,6 +269,9 @@ class WindowStateManager(ManagerBase):
 
             self.parent().showFullScreen()
 
+        self._apply_win32_topmost()
+        self._schedule_win32_topmost()
+
     def set_pause_minimized(self, is_pause):
         self._ctx.is_pause_minimized = is_pause
 
@@ -220,6 +302,7 @@ class WindowStateManager(ManagerBase):
 
         window.raise_()
         window.activateWindow()
+        self._apply_win32_topmost()
 
     def toggle_window(self):
         """The tray icon clicked: the window back, or off to the tray."""

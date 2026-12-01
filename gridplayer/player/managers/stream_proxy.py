@@ -2,6 +2,7 @@ from threading import Lock
 
 from gridplayer.models.stream import Stream
 from gridplayer.player.managers.base import ManagerBase
+from gridplayer.utils import stream_cache
 
 
 class StreamProxyManager(ManagerBase):
@@ -47,6 +48,8 @@ class StreamProxyManager(ManagerBase):
         return proxy.server.failure_of(url)
 
     def cleanup(self):
+        stream_cache.shutdown()
+
         if self._stream_proxy is not None:
             self._stream_proxy.cleanup()
             self._stream_proxy = None

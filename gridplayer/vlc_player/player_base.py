@@ -777,6 +777,7 @@ class VlcPlayerBase(ABC):
 
             self.notify_update_status(translate("Video Status", "Parsing media"))
         else:
+            self._attach_stream_audio()
             self.loopback_load_video_st2_set_media()
 
     def _load_video_with_slaves(self, parse_status) -> None:
@@ -792,6 +793,9 @@ class VlcPlayerBase(ABC):
             self._count_own_tracks()
         else:
             self._log.warning(f"Media parse came back {parse_status}")
+
+        if self._attach_stream_audio() and self._own_audio_count is not None:
+            self._own_audio_count += 1
 
         self._attach_audio_slave()
         self._attach_subtitle_slaves()
@@ -816,6 +820,21 @@ class VlcPlayerBase(ABC):
             f"Video has {self._own_audio_count} audio"
             f" and {self._own_subtitle_count} subtitle tracks of its own"
         )
+
+    def _attach_stream_audio(self) -> bool:
+        """Attach a locally cached stream's separate audio track."""
+
+        stream_audio = self.media_input.stream_audio
+        if stream_audio is None:
+            return False
+
+        uri = stream_audio.uri
+        if not uri.startswith(("file://", "http://", "https://")):
+            uri = Path(uri).resolve().as_uri()
+
+        self._log.debug(f"Attaching stream audio {uri}")
+        self._media_input_vlc.slaves_add(vlc.MediaSlaveType.audio, SLAVE_PRIORITY, uri)
+        return True
 
     def _attach_audio_slave(self) -> None:
         """Hand VLC the audio file this video is to be played with."""

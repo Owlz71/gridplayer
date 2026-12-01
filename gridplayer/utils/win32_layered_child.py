@@ -23,6 +23,7 @@ _log = logging.getLogger(__name__)
 PLUGIN = "qwindows.dll"
 _DLL = b"user32.dll"
 _FUNCTION = b"UpdateLayeredWindowIndirect"
+_FUNCTION_DIRECT = b"UpdateLayeredWindow"
 
 _PE32_PLUS = 0x20B
 _GWL_STYLE = -16
@@ -48,13 +49,26 @@ class _UpdateInfo(ctypes.Structure):
 
 
 _Update = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, ctypes.POINTER(_UpdateInfo))
+_UpdateDirect = ctypes.WINFUNCTYPE(
+    wintypes.BOOL,
+    wintypes.HWND,
+    wintypes.HDC,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    wintypes.HDC,
+    ctypes.c_void_p,
+    wintypes.DWORD,
+    ctypes.c_void_p,
+    wintypes.DWORD,
+)
 
 _user32 = ctypes.WinDLL("user32")
 _user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
 _user32.GetWindowLongPtrW.argtypes = (wintypes.HWND, ctypes.c_int)
 
-# Windows' own, called on from ours
+# Windows' own (or a previous hook's), called on from ours
 _original = None
+_original_direct = None
 
 
 def _is_child(hwnd) -> bool:
@@ -70,22 +84,67 @@ def _update(hwnd, info):
     return _original(hwnd, info)
 
 
-# the import table points at it: kept for as long as the process runs
+def _update_direct(
+    hwnd, hdc_dst, ppt_dst, psize, hdc_src, ppt_src, cr_key, pblend, flags
+):
+    if _is_child(hwnd):
+        ppt_dst = None
+
+    return _original_direct(
+        hwnd, hdc_dst, ppt_dst, psize, hdc_src, ppt_src, cr_key, pblend, flags
+    )
+
+
+# the import table points at them: kept for as long as the process runs
 _hook = _Update(_update)
+_hook_direct = _UpdateDirect(_update_direct)
+
+
+def _patch_import(kernel32, base: int, function: bytes, hook_fn, fn_type, set_original):
+    """Redirect `function` in `base`'s import table to `hook_fn`.
+
+    Chains to whatever callable is already in the slot so a third-party hook
+    installed earlier does not defeat the fix.
+    """
+
+    slot = import_slot(base, _DLL, function)
+    pointer = ctypes.c_void_p.from_address(slot)
+    hook = ctypes.cast(hook_fn, ctypes.c_void_p).value
+
+    if pointer.value == hook:
+        return
+
+    if not pointer.value:
+        raise ValueError(f"{function.decode()} import slot is null")
+
+    # Set the chain target before exposing our hook in the import table.
+    set_original(fn_type(pointer.value))
+
+    old = wintypes.DWORD()
+    size = ctypes.sizeof(ctypes.c_void_p)
+    if not kernel32.VirtualProtect(slot, size, _PAGE_READWRITE, ctypes.byref(old)):
+        raise OSError(f"VirtualProtect error {ctypes.get_last_error()}")
+
+    pointer.value = hook
+    kernel32.VirtualProtect(slot, size, old.value, ctypes.byref(old))
 
 
 @functools.cache
 def keep_layered_children_in_place(module_name: str = PLUGIN) -> bool:
-    """Point the loaded module's call to UpdateLayeredWindowIndirect at ours,
-    once. Whether it does."""
+    """Point the loaded module's layered-window calls at ours, once.
+    Whether the primary UpdateLayeredWindowIndirect call was redirected."""
 
-    global _original
+    def set_indirect(fn):
+        global _original
+        _original = fn
+
+    def set_direct(fn):
+        global _original_direct
+        _original_direct = fn
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.GetModuleHandleW.restype = ctypes.c_void_p
     kernel32.GetModuleHandleW.argtypes = (ctypes.c_wchar_p,)
-    kernel32.GetProcAddress.restype = ctypes.c_void_p
-    kernel32.GetProcAddress.argtypes = (ctypes.c_void_p, ctypes.c_char_p)
     kernel32.VirtualProtect.argtypes = (
         ctypes.c_void_p,
         ctypes.c_size_t,
@@ -99,30 +158,17 @@ def keep_layered_children_in_place(module_name: str = PLUGIN) -> bool:
         return False
 
     try:
-        slot = import_slot(base, _DLL, _FUNCTION)
-    except ValueError as err:
+        _patch_import(kernel32, base, _FUNCTION, _hook, _Update, set_indirect)
+    except (ValueError, OSError) as err:
         _log.warning(f"Overlays drawn as Qt does: {err}")
         return False
 
-    pointer = ctypes.c_void_p.from_address(slot)
-    hook = ctypes.cast(_hook, ctypes.c_void_p).value
-    if pointer.value == hook:
-        return True
-
-    real = kernel32.GetProcAddress(kernel32.GetModuleHandleW("user32.dll"), _FUNCTION)
-    if pointer.value != real:
-        _log.warning(f"Overlays drawn as Qt does: {_FUNCTION.decode()} taken over")
-        return False
-
-    _original = _Update(real)
-
-    old = wintypes.DWORD()
-    size = ctypes.sizeof(ctypes.c_void_p)
-    if not kernel32.VirtualProtect(slot, size, _PAGE_READWRITE, ctypes.byref(old)):
-        _log.warning(f"Overlays drawn as Qt does: error {ctypes.get_last_error()}")
-        return False
-    pointer.value = hook
-    kernel32.VirtualProtect(slot, size, old.value, ctypes.byref(old))
+    try:
+        _patch_import(
+            kernel32, base, _FUNCTION_DIRECT, _hook_direct, _UpdateDirect, set_direct
+        )
+    except (ValueError, OSError):
+        pass
 
     _log.info("Overlays over hardware video kept in their cells")
 

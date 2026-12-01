@@ -97,7 +97,7 @@ _default_settings = {
     "player/delete_mode": DeleteMode.TRASH,
     "player/ask_before_delete": True,
     "player/one_instance": True,
-    "player/stay_on_top": False,
+    "player/stay_on_top": True,
     "player/start_maximized": False,
     "player/start_fullscreen": False,
     # the icon in the tray (the menu bar on macOS), and what goes there
@@ -289,6 +289,13 @@ _default_settings = {
     # empty means look in the usual places, which is most of them.
     # See gridplayer.utils.js_runtime for what those are and why
     "streaming/js_runtime_path": "",
+    # replay manually downloaded non-live streams from disk next time with zero traffic;
+    # retention is measured from the last time a cached stream was played (0 = forever)
+    "streaming/cache_enabled": True,
+    "streaming/cache_retention_days": 30,
+    "streaming/cache_dir": "",
+    # automatically detect copied video stream URLs on the clipboard and open in a new cell
+    "streaming/clipboard_watch": True,
     # Off until asked for: every YouTube video played would otherwise be
     # looked up on a server that is neither YouTube nor ours. Only sponsors
     # are skipped out of the box, as in the extension; the plugs and the

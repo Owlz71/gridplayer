@@ -17,6 +17,8 @@ from gridplayer.widgets.video_overlay_elements import OverlayWidget, mixed_color
 from gridplayer.widgets.video_overlay_icons import (
     draw_cell_size,
     draw_cross,
+    draw_download,
+    draw_downloaded,
     draw_fill_space,
     draw_fit_video,
     draw_grow,
@@ -58,8 +60,9 @@ class OverlayButton(OverlayWidget, metaclass=QABC):
         painter = QPainter(self)
 
         color_bg, color_fg = self.colors()
+        is_hovered = self._is_available and (self._is_down or self.is_under_pointer())
 
-        self.paint_box(painter, fill=color_bg)
+        self.paint_box(painter, fill=color_bg, is_hovered=is_hovered)
 
         self.draw_icon(painter, color_fg, color_bg)
 
@@ -264,6 +267,57 @@ class OverlayVolumeButton(OverlayButton):
 
     def icon_off(self, rect, painter, color_fg, color_bg):
         return draw_volume_off(rect, painter, color_fg, color_bg)
+
+
+class OverlayDownloadButton(OverlayButtonDynamic):
+    """Floating Liquid Glass download button (3x standard button size).
+
+    Sits above the progress bar and immediately to the left of the volume
+    controls. Supports idle (download), downloading (spinning ring), and
+    cached (emerald glass checkmark) states.
+    """
+
+    SIZE_MULTIPLIER = 3
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+
+        side = self.minimumHeight() * self.SIZE_MULTIPLIER
+        self.setMinimumSize(side, side)
+        self.setMaximumSize(side, side)
+        self._state = "idle"
+        self.setToolTip("Download stream (E)")
+
+    def box_radius(self) -> float:
+        return min(self.width(), self.height()) * 0.34
+
+    def set_download_state(self, state: str):
+        self._state = state
+        if state == "downloading":
+            self.is_in_progress = True
+            self.setToolTip("Downloading…")
+        elif state == "cached":
+            self.is_off = True
+            self.setToolTip("Saved locally")
+        else:
+            self.is_off = False
+            self.setToolTip("Download stream (E)")
+        self.update()
+
+    def colors(self) -> tuple[QColor, QColor]:
+        if self._state == "cached" and not self._is_on_chrome and not self._is_solid:
+            is_hovered = self._is_down or self.is_under_pointer()
+            fill = QColor(16, 185, 129)
+            fill.setAlphaF(0.54 if is_hovered else 0.38)
+            return fill, QColor(248, 250, 252)
+
+        return super().colors()
+
+    def icon(self, rect, painter, color_fg, color_bg):
+        return draw_download(rect, painter, color_fg, color_bg)
+
+    def icon_off(self, rect, painter, color_fg, color_bg):
+        return draw_downloaded(rect, painter, color_fg, color_bg)
 
 
 class OverlayTextButton(OverlayButton):

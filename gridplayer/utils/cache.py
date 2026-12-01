@@ -35,6 +35,13 @@ MAX_MEMORY_BYTES = 32 * MB
 # utils/site_subtitles.py
 SITE_SUBTITLES_DIR = "site-subtitles"
 
+# Downloaded video streams have their own retention and clear controls;
+# neither counted, nor cut, nor cleared with the general cache. See
+# utils/stream_cache.py
+STREAM_CACHE_DIR = "stream-cache"
+
+_EXCLUDED_DIRS = frozenset({SITE_SUBTITLES_DIR, STREAM_CACHE_DIR})
+
 # grown past its size, the cache is cut to this much of it, so that it is
 # not cut again for each thing kept after
 TRIMMED_TO = 0.9
@@ -311,7 +318,7 @@ def _files(folder: Path) -> Iterator[_File]:
     for entry in entries:
         try:
             if entry.is_dir(follow_symlinks=False):
-                if entry.name != SITE_SUBTITLES_DIR:
+                if entry.name not in _EXCLUDED_DIRS:
                     yield from _files(Path(entry.path))
                 continue
 

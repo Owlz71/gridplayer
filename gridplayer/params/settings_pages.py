@@ -342,6 +342,29 @@ PAGES = (
             icon="page-resolution",
         ),
         Page(
+            "stream_cache",
+            translate("SettingsDialog", "Stream Cache"),
+            Section(
+                translate("SettingsDialog", "Local Stream Cache"),
+                "streaming/cache_enabled",
+                Indented("streaming/cache_retention_days"),
+                Indented("streaming/cache_dir"),
+                Slot("stream_cache_clear", label=translate("SettingsDialog", "Used")),
+            ),
+            Section(
+                translate("SettingsDialog", "Clipboard"),
+                "streaming/clipboard_watch",
+            ),
+            note=translate(
+                "SettingsDialog",
+                "Non-live streams start playing right away while being downloaded in"
+                " the background. Once saved, playing the same link again opens the"
+                " local copy without using network traffic. Live streams are not"
+                " cached.",
+            ),
+            icon="save-playlist",
+        ),
+        Page(
             "sponsorblock",
             "SponsorBlock",
             "sponsorblock/enabled",

@@ -8,6 +8,7 @@ from gridplayer.player.managers.active_block import ActiveBlockManager
 from gridplayer.player.managers.add_videos import AddVideosManager
 from gridplayer.player.managers.background import BackgroundManager
 from gridplayer.player.managers.bookmarks import BookmarksManager
+from gridplayer.player.managers.clipboard_watch import ClipboardWatchManager
 from gridplayer.player.managers.closed_videos import ClosedVideosManager
 from gridplayer.player.managers.delete_file import DeleteFileManager
 from gridplayer.player.managers.dialogs import DialogsManager
@@ -84,6 +85,7 @@ class Player(QWidget, ManagersManager):
             "log": LogManager,
             "stream_proxy": StreamProxyManager,
             "add_videos": AddVideosManager,
+            "clipboard_watch": ClipboardWatchManager,
             "recent_list": RecentListManager,
             "dialogs": DialogsManager,
             "settings": SettingsManager,
@@ -198,6 +200,7 @@ class Player(QWidget, ManagersManager):
                 ("set_single_mode_strip_side", "single_mode.relayout"),
                 ("set_single_mode_crop", "single_mode.apply_crop"),
                 ("set_pause_minimized", "window_state.set_pause_minimized"),
+                ("set_stay_on_top", "window_state.set_stay_on_top"),
                 (
                     "set_show_overlay_border",
                     "video_blocks.set_show_overlay_border",
@@ -307,6 +310,10 @@ class Player(QWidget, ManagersManager):
                 ("videos_added", "window_state.activate_window"),
                 ("error", "dialogs.error"),
                 ("failed", "dialogs.failed"),
+            ],
+            "clipboard_watch": [
+                ("settings.set_clipboard_watch", "set_enabled"),
+                ("window_state.closing", "cleanup"),
             ],
             "recent_list": [
                 ("playlist_opened", "playlist.load_playlist_file"),

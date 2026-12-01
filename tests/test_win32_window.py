@@ -163,3 +163,26 @@ def test_the_players_left_in_the_themes_colour(mocker, monkeypatch, win32_window
     assert _caption(win32_window) == [0x444444]
     # the title read on that, not on the white below it
     assert _set(win32_window, win32_window._DWMWA_TEXT_COLOR) == [0xFFFFFF]
+
+
+def test_set_window_topmost_calls_set_window_pos(mocker, win32_window):
+    fake_user32 = mocker.Mock()
+    mocker.patch.object(win32_window, "_load_user32")
+    mocker.patch.object(win32_window, "_user32", fake_user32)
+    mocker.patch.object(
+        win32_window.QGuiApplication, "platformName", return_value="windows"
+    )
+    widget = QWidget()
+    widget.winId()
+
+    win32_window.set_window_topmost(widget, True)
+    win32_window.set_window_topmost(widget, False)
+
+    assert fake_user32.SetWindowPos.call_count == 2
+    assert (
+        fake_user32.SetWindowPos.call_args_list[0].args[1] is win32_window._HWND_TOPMOST
+    )
+    assert (
+        fake_user32.SetWindowPos.call_args_list[1].args[1]
+        is win32_window._HWND_NOTOPMOST
+    )

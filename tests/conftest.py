@@ -10,7 +10,7 @@ from requests.cookies import RequestsCookieJar
 
 from gridplayer.params.static import ProxyMode
 from gridplayer.playlist_settings import PlaylistSettings
-from gridplayer.utils import cache, cookies, network
+from gridplayer.utils import cache, cookies, network, stream_cache
 
 # Draw nowhere. A widget a test shows is a real window on this desktop
 # otherwise, and since the application is held open for the whole run,
@@ -230,6 +230,25 @@ def _no_real_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(cache, "cache_root", lambda: root)
 
     return root
+
+
+@pytest.fixture(autouse=True)
+def _no_real_stream_cache(tmp_path, monkeypatch):
+    """Keep tests isolated from the user's real stream cache directory and settings."""
+
+    root = tmp_path / "stream-cache"
+    values = {
+        "streaming/cache_enabled": False,
+        "streaming/cache_retention_days": 30,
+        "streaming/cache_dir": "",
+    }
+
+    monkeypatch.setattr(stream_cache, "Settings", lambda: FakeSettings(values))
+    monkeypatch.setattr(stream_cache, "default_stream_cache_dir", lambda: root)
+
+    yield root
+
+    stream_cache.shutdown()
 
 
 # how often a serving thread looks up to see whether it has been asked

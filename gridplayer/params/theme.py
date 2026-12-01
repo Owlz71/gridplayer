@@ -24,50 +24,50 @@ from gridplayer.widgets.canvas import repaint_canvas
 
 THEME_LIGHT = MappingProxyType(
     {
-        "window": "#eeeeee",
+        "window": "#f4f6fa",
         "base": "#ffffff",
-        "alternate": "#f5f5f5",
-        "text": "#000000",
-        "text_disabled": "#888888",
-        "text_secondary": "#505050",
-        "button": "#eeeeee",
-        "button_text": "#000000",
-        "highlight": "#bbbbbb",
-        "highlighted_text": "#000000",
+        "alternate": "#eef2f7",
+        "text": "#111827",
+        "text_disabled": "#94a3b8",
+        "text_secondary": "#475569",
+        "button": "#eef2f7",
+        "button_text": "#111827",
+        "highlight": "#cbd5e1",
+        "highlighted_text": "#0f172a",
         "tooltip_base": "#ffffff",
-        "tooltip_text": "#000000",
-        "link": "#0066cc",
-        "border": "#aaaaaa",
+        "tooltip_text": "#111827",
+        "link": "#0284c7",
+        "border": "#cbd5e1",
         # a dialog's title bar on Windows 11 (utils/win32_window.py)
-        "caption": "#ffffff",
-        "background": "#eeeeee",
-        "background_selected": "#aaaaaa",
-        "scroll_handle": "#b4b4b4",
-        "scroll_handle_hover": "#8c8c8c",
+        "caption": "#f8fafc",
+        "background": "#f1f5f9",
+        "background_selected": "#cbd5e1",
+        "scroll_handle": "#cbd5e1",
+        "scroll_handle_hover": "#94a3b8",
     }
 )
 
 THEME_DARK = MappingProxyType(
     {
-        "window": "#444444",
-        "base": "#3a3a3a",
-        "alternate": "#4a4a4a",
-        "text": "#eeeeee",
-        "text_disabled": "#888888",
-        "text_secondary": "#c4c4c4",
-        "button": "#444444",
-        "button_text": "#eeeeee",
-        "highlight": "#666666",
+        "window": "#1c1e26",
+        "base": "#2a2d36",
+        "alternate": "#242730",
+        "text": "#f1f5f9",
+        "text_disabled": "#7c8496",
+        "text_secondary": "#a8b2c4",
+        "button": "#2b2f3a",
+        "button_text": "#f1f5f9",
+        "highlight": "#3d4558",
         "highlighted_text": "#ffffff",
-        "tooltip_base": "#3a3a3a",
-        "tooltip_text": "#eeeeee",
-        "link": "#6ab0ff",
-        "border": "#888888",
-        "caption": "#333333",
-        "background": "#444444",
-        "background_selected": "#888888",
-        "scroll_handle": "#6e6e6e",
-        "scroll_handle_hover": "#959595",
+        "tooltip_base": "#232630",
+        "tooltip_text": "#f1f5f9",
+        "link": "#38bdf8",
+        "border": "#43495a",
+        "caption": "#181a22",
+        "background": "#14161c",
+        "background_selected": "#3d4558",
+        "scroll_handle": "#4e5568",
+        "scroll_handle_hover": "#6b758e",
     }
 )
 
@@ -291,7 +291,64 @@ def tooltip_stylesheet() -> str:
         f"background-color: {colors['tooltip_base']};"
         f"color: {colors['tooltip_text']};"
         f"border: 1px solid {colors['border']};"
-        "padding: 3px 6px;"
+        "border-radius: 8px;"
+        "padding: 4px 8px;"
+        "}"
+    )
+
+
+def modern_controls_stylesheet() -> str:
+    """Liquid Glass inspired modern rounded chrome for menus and dialogs."""
+
+    colors = current_colors()
+    return (
+        "QMenu {"
+        f"background-color: {colors['tooltip_base']};"
+        f"color: {colors['text']};"
+        f"border: 1px solid {colors['border']};"
+        "border-radius: 10px;"
+        "padding: 5px;"
+        "}"
+        "QMenu::item {"
+        "padding: 6px 22px 6px 12px;"
+        "border-radius: 6px;"
+        "margin: 1px 2px;"
+        "}"
+        "QMenu::item:selected {"
+        f"background-color: {colors['highlight']};"
+        f"color: {colors['highlighted_text']};"
+        "}"
+        "QMenu::item:disabled {"
+        f"color: {colors['text_disabled']};"
+        "}"
+        "QMenu::separator {"
+        "height: 1px;"
+        f"background: {colors['border']};"
+        "margin: 5px 10px;"
+        "}"
+        "QDialog QPushButton {"
+        f"background-color: {colors['button']};"
+        f"color: {colors['button_text']};"
+        f"border: 1px solid {colors['border']};"
+        "border-radius: 7px;"
+        "padding: 5px 14px;"
+        "}"
+        "QDialog QPushButton:hover {"
+        f"background-color: {colors['highlight']};"
+        f"color: {colors['highlighted_text']};"
+        "}"
+        "QDialog QPushButton:disabled {"
+        f"color: {colors['text_disabled']};"
+        "}"
+        "QDialog QLineEdit, QDialog QSpinBox, QDialog QComboBox {"
+        f"background-color: {colors['base']};"
+        f"color: {colors['text']};"
+        f"border: 1px solid {colors['border']};"
+        "border-radius: 7px;"
+        "padding: 4px 8px;"
+        "}"
+        "QDialog QLineEdit:focus, QDialog QSpinBox:focus, QDialog QComboBox:focus {"
+        f"border: 1px solid {colors['link']};"
         "}"
     )
 
@@ -401,7 +458,10 @@ def apply_theme(app=None) -> None:
         _install_dialog_button_style(app)
         app.setPalette(fusion_palette())
         app.setStyleSheet(
-            combo_popup_stylesheet() + tooltip_stylesheet() + secondary_stylesheet()
+            combo_popup_stylesheet()
+            + tooltip_stylesheet()
+            + secondary_stylesheet()
+            + modern_controls_stylesheet()
         )
         _refresh_html_links(app)
         # put back over by the style sheet just set, before the player's

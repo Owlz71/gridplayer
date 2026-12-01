@@ -1522,6 +1522,13 @@ ACTIONS = MappingProxyType(
             "func": "open_active_url",
             "show_if": "is_active_web_url",
         },
+        "Download Stream": {
+            "title": translate("Actions", "Download Stream"),
+            "key": "E",
+            "icon": "save-playlist",
+            "func": ("active", "stream.download_current"),
+            "show_if": "is_active_downloadable",
+        },
         "Rename": {
             "title": translate("Actions", "Rename"),
             "key": "F4",
@@ -3352,6 +3359,13 @@ ACTIONS = MappingProxyType(
             "check_if": "is_overlay_hide_on_timeout",
         },
         # Program
+        "Stay on Top": {
+            "title": translate("Actions", "Stay on Top"),
+            "icon": "grid-tile-front",
+            "func": "stay_on_top",
+            "check_if": "is_stay_on_top",
+            "show_if": "is_stay_on_top_available",
+        },
         "Fullscreen": {
             "title": translate("Actions", "Fullscreen"),
             "key": "F",

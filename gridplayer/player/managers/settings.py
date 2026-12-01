@@ -12,7 +12,7 @@ from gridplayer.player.managers.background import BACKGROUND_SETTINGS
 from gridplayer.player.managers.base import ManagerBase
 from gridplayer.playlist_settings import PlaylistSettings, grid_values_from_state
 from gridplayer.settings import Settings
-from gridplayer.utils import cache
+from gridplayer.utils import cache, stream_cache
 from gridplayer.utils.qt import translate
 from gridplayer.utils.video_driver import is_mpv_gl_output, qt_platform_for
 
@@ -47,6 +47,8 @@ class SettingsManager(ManagerBase):
     set_overlay_timeout = pyqtSignal(int)
     set_subtitle_encoding = pyqtSignal(str)
     set_bookmarks_shared = pyqtSignal(bool)
+    set_clipboard_watch = pyqtSignal(bool)
+    set_stay_on_top = pyqtSignal(bool)
     sponsorblock_changed = pyqtSignal()
     tray_settings_changed = pyqtSignal()
     background_changed = pyqtSignal()
@@ -132,6 +134,8 @@ class SettingsManager(ManagerBase):
             "playlist/overlay_timeout": self.set_overlay_timeout,
             "video_defaults/subtitle_encoding": self.set_subtitle_encoding,
             "playlist/bookmarks_shared": self.set_bookmarks_shared,
+            "streaming/clipboard_watch": self.set_clipboard_watch,
+            "player/stay_on_top": self.set_stay_on_top,
         }
 
         changes = self._setting_changes(previous_settings, tuple(checks))
@@ -164,6 +168,9 @@ class SettingsManager(ManagerBase):
 
         if self._setting_changes(previous_settings, cache.CACHE_SETTINGS):
             cache.apply_settings()
+
+        if self._setting_changes(previous_settings, stream_cache.STREAM_CACHE_SETTINGS):
+            stream_cache.apply_settings()
 
         if self._setting_changes(previous_settings, GRID_STATE_ATTR):
             live = self._ctx.grid_state
@@ -209,8 +216,9 @@ class SettingsManager(ManagerBase):
             "logging/log_limit",
             "logging/log_limit_size",
             "logging/log_limit_backups",
-            "player/stay_on_top",
         }
+        if not env.IS_WINDOWS:
+            checks.add("player/stay_on_top")
 
         # with no GL output this session, there's nothing for it to fix yet
         if env.MPV_GL_OUTPUT:

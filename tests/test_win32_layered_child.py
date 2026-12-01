@@ -140,3 +140,21 @@ def test_a_top_level_window_goes_where_qt_says(drawn, monkeypatch):
     assert layered._update(7, ctypes.pointer(info))
 
     assert drawn == [(7, info.pptDst, 1234)]
+
+
+def test_direct_update_leaves_child_window_in_place(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        layered,
+        "_original_direct",
+        lambda *args: calls.append(args) or True,
+    )
+    monkeypatch.setattr(layered, "_is_child", lambda hwnd: True)
+
+    assert layered._update_direct(7, 1, 999, 2, 3, 4, 5, 6, 8)
+    assert calls == [(7, 1, None, 2, 3, 4, 5, 6, 8)]
+
+    calls.clear()
+    monkeypatch.setattr(layered, "_is_child", lambda hwnd: False)
+    assert layered._update_direct(7, 1, 999, 2, 3, 4, 5, 6, 8)
+    assert calls == [(7, 1, 999, 2, 3, 4, 5, 6, 8)]

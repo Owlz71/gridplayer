@@ -48,6 +48,7 @@ from gridplayer.params.static import (
     VideoTransform,
 )
 from gridplayer.settings import Settings
+from gridplayer.utils import stream_cache
 from gridplayer.utils.drop_zone import DropIndicator
 from gridplayer.utils.gl_window_size import repaint_now
 from gridplayer.utils.libvlc_options_parser import (
@@ -214,6 +215,8 @@ class VideoBlock(QWidget):
     is_in_progress_change = pyqtSignal()
     is_active_change = pyqtSignal(bool)
     is_audio_present_change = pyqtSignal(bool)
+    download_state_change = pyqtSignal(str)
+    _stream_download_finished = pyqtSignal(str, bool)
     # picture_shape is known now, or changed
     picture_shape_change = pyqtSignal()
 
@@ -341,6 +344,7 @@ class VideoBlock(QWidget):
         self.screenshot = ScreenshotControl(self)
         self.recovery = RecoveryControl(self)
         self.stream = StreamControl(self)
+        self._stream_download_finished.connect(self.stream.on_download_finished)
         self.navigation = NavigationControl(self)
         self.cell_size = CellSizeControl(self)
         self.time_ahead = TimeAhead(self)
@@ -531,6 +535,8 @@ class VideoBlock(QWidget):
 
         self._destroy_video_driver()
         self.reset_url_resolver()
+        if not is_link_kept:
+            self.stream.forget_cache_candidate()
 
     def init_overlay(self):
         if not self.has_native_surface():
@@ -551,6 +557,7 @@ class VideoBlock(QWidget):
             (overlay.exit_clicked, self.close),
             (overlay.play_pause_clicked, self.play_pause),
             (overlay.mute_unmute_clicked, self.audio.mute_unmute),
+            (overlay.download_clicked, self.stream.download_current),
             (overlay.bookmark_clicked, self.bookmarker.jump_to_marker),
             (overlay.bookmark_menu_requested, self.bookmarker.show_marker_menu),
             (overlay.list_place_clicked, self.navigation.show_list_window),
@@ -586,6 +593,7 @@ class VideoBlock(QWidget):
             (self.info_change, overlay.set_info_label),
             (self.is_active_change, overlay.set_is_active),
             (self.is_audio_present_change, overlay.set_volume_button_visible),
+            (self.download_state_change, overlay.set_download_state),
         )
 
         return overlay
@@ -2054,14 +2062,21 @@ class VideoBlock(QWidget):
         self._played_uri = None
 
         if self.is_resolved_first:
+            if is_http_url(self.video_params.uri):
+                cached = stream_cache.lookup(str(self.video_params.uri))
+                if cached is not None:
+                    self._open_cached(cached)
+                    return
+
             self.status.show_resolving_link()
             self.url_resolver.resolve(str(self.video_params.uri), self._item_headers)
         else:
             self._open(self.video_params.uri)
 
     def _link_read(self, link: Path | str):
-        """The link in the .strm file the cell is on: resolved on, or, for
-        a file or a stream played as it is, opened."""
+        """The link in the .strm file the cell is on: resolved on, opened
+        from the local stream cache if kept, or, for a file or a stream
+        played as it is, opened."""
 
         self._played_uri = link
 
@@ -2070,18 +2085,48 @@ class VideoBlock(QWidget):
                 stage for stage in self.status.load_steps if stage is not LoadStage.LINK
             )
             self._open(link)
+            return
 
-    def _open(self, uri: Path | str):
+        cached = stream_cache.lookup(link)
+        if cached is not None:
+            self._open_cached(cached)
+
+    def _open_cached(self, cached: stream_cache.CachedStream):
+        """Play a locally cached stream directly without resolving over the network."""
+
+        self._played_uri = cached.video_path
+        self.stream.mark_playing_cached(cached.url)
+
+        if not is_strm_file(self.video_params.uri) and cached.title:
+            self._default_title = cached.title
+            if self._custom_title is None:
+                self.title = cached.title
+
+        if cached.chapters:
+            self.chapters.set_site_chapters(cached.chapters)
+
+        self._site_length_ms = cached.duration_ms
+        self.status.load_steps = tuple(
+            stage for stage in self.status.load_steps if stage is not LoadStage.LINK
+        )
+        self._open(
+            cached.video_path,
+            stream_audio=cached.stream_audio,
+            is_audio_only=cached.is_audio_only,
+        )
+
+    def _open(self, uri: Path | str, *, stream_audio=None, is_audio_only: bool = False):
         self.status.show_opening()
         self.load_video.emit(
             MediaInput(
                 uri=str(uri),
                 is_live=False,
-                is_audio_only=False,
+                is_audio_only=is_audio_only,
                 size=self.size_tuple,
                 video=self.video_params,
                 selected_audio_slave=self.audio.selected_slave_uri,
                 selected_subtitle_slaves=self.subtitles.selected_slave_uris,
+                stream_audio=stream_audio,
                 list_aspect_ratio=self.list_aspect_ratio,
                 list_crop_ratio=self.list_crop_ratio,
                 fill_limit=self.view.fill_limit,
@@ -2133,6 +2178,8 @@ class VideoBlock(QWidget):
 
         # final verdict belongs to VLC
         self.is_live = self.video_driver.is_live
+
+        self.stream.maybe_cache_current()
 
         if self._default_title is None:
             self._default_title = self.video_params.uri_name

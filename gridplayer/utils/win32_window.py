@@ -29,10 +29,17 @@ _DWMWA_BORDER_COLOR = 34
 _DWMWA_SYSTEMBACKDROP_TYPE = 38
 _DWMSBT_NONE = 1
 
+_HWND_TOPMOST = ctypes.c_void_p(-1)
+_HWND_NOTOPMOST = ctypes.c_void_p(-2)
+_SWP_NOSIZE = 0x0001
+_SWP_NOMOVE = 0x0002
+_SWP_NOACTIVATE = 0x0010
+
 # the kinds of window with a title bar, unless frameless
 _TITLED = frozenset({Qt.WindowType.Window, Qt.WindowType.Dialog, Qt.WindowType.Tool})
 
 _dwmapi = None
+_user32 = None
 
 
 def _is_windows_11() -> bool:
@@ -88,6 +95,51 @@ def _caption_color(widget: QWidget) -> QColor:
             return QApplication.palette(widget).color(widget.backgroundRole())
         return _palette(widget).color(widget.backgroundRole())
     return QColor(current_colors()["caption"])
+
+
+def _load_user32():
+    global _user32
+    if _user32 is not None:
+        return
+    _user32 = ctypes.WinDLL("user32", use_last_error=True)
+    _user32.SetWindowPos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_uint,
+    ]
+    _user32.SetWindowPos.restype = wintypes.BOOL
+
+
+def set_window_topmost(widget: QWidget, is_topmost: bool) -> None:
+    """Assert HWND_TOPMOST / HWND_NOTOPMOST without recreating the window.
+
+    On multi-monitor Windows setups (especially mixed-DPI secondary screens),
+    Windows' secondary taskbar (Shell_SecondaryTrayWnd) sits in the topmost
+    z-order band and can rise above a window when dragged across monitors or
+    entering fullscreen. Re-asserting HWND_TOPMOST puts the window back on top
+    of the taskbar without flickering or tearing down native video surfaces.
+    """
+    if not env.IS_WINDOWS or QGuiApplication.platformName() != "windows":
+        return
+    if widget.windowHandle() is None:
+        return
+
+    _load_user32()
+    hwnd = wintypes.HWND(int(widget.winId()))
+    insert_after = _HWND_TOPMOST if is_topmost else _HWND_NOTOPMOST
+    _user32.SetWindowPos(
+        hwnd,
+        insert_after,
+        0,
+        0,
+        0,
+        0,
+        _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOACTIVATE,
+    )
 
 
 def apply_native_background(widget: QWidget, *, create: bool = True) -> None:

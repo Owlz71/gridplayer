@@ -160,6 +160,7 @@ class ActiveBlockManager(ManagerBase):
             "is_active_stoppable": self.is_active_stoppable,
             "is_active_seekable": self.is_active_seekable,
             "is_active_live": self.is_active_live,
+            "is_active_downloadable": self.is_active_downloadable,
             "is_active_multistream": self.is_active_multistream,
             "is_active_audio_language": self.is_active_audio_language,
             "is_active_audio_track": self.is_active_audio_track,
@@ -361,6 +362,12 @@ class ActiveBlockManager(ManagerBase):
             return False
 
         return self._ctx.active_block.is_live
+
+    def is_active_downloadable(self):
+        if not self.is_active_playable():
+            return False
+
+        return self._ctx.active_block.stream.can_download
 
     def is_active_local_file(self):
         if not self.is_active_playable():

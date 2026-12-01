@@ -26,7 +26,7 @@ from gridplayer.params.static import CacheMode, VideoDriver
 from gridplayer.params.theme import set_secondary
 from gridplayer.playlist_settings import PlaylistSettings
 from gridplayer.settings import Settings, default_value
-from gridplayer.utils import cache
+from gridplayer.utils import cache, stream_cache
 from gridplayer.utils.app_dir import get_app_data_dir
 from gridplayer.utils.cookies import (
     cookie_store,
@@ -84,6 +84,7 @@ class SettingsDialog(PagedDialog):
 
     # what the cache comes to, worked out on a thread of its own
     cache_measured = pyqtSignal(object)
+    stream_cache_measured = pyqtSignal(object)
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -94,6 +95,7 @@ class SettingsDialog(PagedDialog):
         self.load_settings()
 
         self.measure_cache()
+        self.measure_stream_cache()
         self.switch_page(None)
         self.fit_to_index()
 
@@ -233,6 +235,32 @@ class SettingsDialog(PagedDialog):
         row.layout().setSpacing(8)
         return row
 
+    def _slot_stream_cache_clear(self):
+        self.streamCacheSize = QLabel()
+        set_secondary(self.streamCacheSize)
+
+        self.streamCacheClear = QPushButton(
+            QIcon.fromTheme("trash"), translate("SettingsDialog", "Clear")
+        )
+        self.streamCacheClear.setToolTip(
+            translate(
+                "SettingsDialog",
+                "Delete all cached streams in:\n{FOLDER}",
+            ).format(FOLDER=stream_cache.stream_cache_dir())
+        )
+        self.streamCacheClear.clicked.connect(self.clear_stream_cache)
+
+        self.streamCacheOpen = icon_button(
+            "show-in-folder", translate("SettingsDialog", "Open Folder")
+        )
+        self.streamCacheOpen.clicked.connect(self.open_stream_cache_dir)
+
+        row = _on_the_right(
+            self.streamCacheSize, self.streamCacheClear, self.streamCacheOpen
+        )
+        row.layout().setSpacing(8)
+        return row
+
     def _slot_screenshot_template_help(self):
         self.screenshotsFilenameTemplateHelpButton = icon_button(
             "question", translate("SettingsDialog", "Screenshot file name format")
@@ -326,6 +354,7 @@ class SettingsDialog(PagedDialog):
         self.dataDirOpen.clicked.connect(self.open_data_dir)
 
         self.cache_measured.connect(self.show_cache_size)
+        self.stream_cache_measured.connect(self.show_stream_cache_size)
 
         self.form_of("cache/mode").values_changed.connect(self.cache_mode_selected)
         self.form_of("player/mpv_conf").values_changed.connect(self.mpv_conf_switched)
@@ -732,6 +761,13 @@ class SettingsDialog(PagedDialog):
 
         open_folder(folder)
 
+    def open_stream_cache_dir(self):
+        folder = stream_cache.stream_cache_dir(self.value("streaming/cache_dir"))
+
+        folder.mkdir(parents=True, exist_ok=True)
+
+        open_folder(folder)
+
     def open_mpv_conf(self):
         path = conf.conf_path()
 
@@ -887,5 +923,38 @@ class SettingsDialog(PagedDialog):
         megabytes = QLocale().toString(max(size / cache.MB, 0.1), "f", 1)
 
         self.cacheSize.setText(
+            translate("SettingsDialog", "{SIZE} MB").format(SIZE=megabytes)
+        )
+
+    def measure_stream_cache(self, first=None):
+        def work():
+            if first is not None:
+                first()
+
+            size = stream_cache.kept_bytes()
+
+            with contextlib.suppress(RuntimeError):
+                self.stream_cache_measured.emit(size)
+
+        threading.Thread(target=work, name="stream cache size", daemon=True).start()
+
+    def clear_stream_cache(self):
+        self.streamCacheClear.setEnabled(False)
+        #: in place of the cache's size while it is emptied
+        self.streamCacheSize.setText(translate("SettingsDialog", "Clearing..."))
+
+        self.measure_stream_cache(first=stream_cache.clear)
+
+    def show_stream_cache_size(self, size):
+        self.streamCacheClear.setEnabled(size > 0)
+
+        if size == 0:
+            #: the cache's size when it is empty
+            self.streamCacheSize.setText(translate("SettingsDialog", "Nothing"))
+            return
+
+        megabytes = QLocale().toString(max(size / cache.MB, 0.1), "f", 1)
+
+        self.streamCacheSize.setText(
             translate("SettingsDialog", "{SIZE} MB").format(SIZE=megabytes)
         )
