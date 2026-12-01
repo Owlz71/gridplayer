@@ -1,7 +1,10 @@
 import base64
+import contextlib
+import json
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QObject, QSize, Qt, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtWidgets import QApplication
 
 from gridplayer.params import env
@@ -62,6 +65,8 @@ class WindowStateManager(ManagerBase):
         self._stay_on_top = not env.IS_LINUX and bool(
             Settings().get("player/stay_on_top")
         )
+        self._is_frameless = bool(Settings().get("player/frameless_window"))
+        self._last_was_maximized = False
         self._screen_watcher_connected = False
 
         self._topmost_timer = QTimer(self)
@@ -69,15 +74,25 @@ class WindowStateManager(ManagerBase):
         self._topmost_timer.setInterval(60)
         self._topmost_timer.timeout.connect(self._apply_win32_topmost)
 
+        self._save_geometry_timer = QTimer(self)
+        self._save_geometry_timer.setSingleShot(True)
+        self._save_geometry_timer.setInterval(400)
+        self._save_geometry_timer.timeout.connect(self.save_last_window_geometry)
+
         self._quit_watcher = None
 
     def init(self):
         self.parent().setMinimumSize(QSize(*PLAYER_MIN_SIZE))
         self.parent().resize(QSize(*PLAYER_INITIAL_SIZE))
 
+        if self._is_frameless:
+            self.parent().setWindowFlag(Qt.WindowType.FramelessWindowHint)
+
         # Linux has window manager for this, the flag doesn't work there anyway
         if self._stay_on_top:
             self.parent().setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
+
+        self._last_was_maximized = self.restore_last_window_geometry()
 
         self._ctx.is_maximized_pre_fullscreen = all(
             (
@@ -109,8 +124,8 @@ class WindowStateManager(ManagerBase):
         return {
             QEvent.Type.WindowStateChange: self.changeEvent,
             QEvent.Type.WindowActivate: self._schedule_win32_topmost,
-            QEvent.Type.Move: self._schedule_win32_topmost,
-            QEvent.Type.Resize: self._schedule_win32_topmost,
+            QEvent.Type.Move: self._on_geometry_changed,
+            QEvent.Type.Resize: self._on_geometry_changed,
             QEvent.Type.Close: self.closeEvent,
             QEvent.Type.Show: self.showEvent,
         }
@@ -126,6 +141,9 @@ class WindowStateManager(ManagerBase):
             "stay_on_top": self.toggle_stay_on_top,
             "is_stay_on_top": self.is_stay_on_top,
             "is_stay_on_top_available": self.is_stay_on_top_available,
+            "frameless_window": self.toggle_frameless_window,
+            "is_frameless_window": self.is_frameless_window,
+            "was_last_maximized": lambda: self._last_was_maximized,
             "activate_window": self.activate_window,
             "toggle_window": self.toggle_window,
             "is_window_away": self.is_window_away,
@@ -149,17 +167,151 @@ class WindowStateManager(ManagerBase):
             QTimer.singleShot(0, lambda: self._minimize_to_tray(old_state))
 
         self._update_away()
+        self._apply_win32_corners()
         self._schedule_win32_topmost()
+        self._schedule_save_geometry()
 
     def showEvent(self, event):
         if event.spontaneous():
+            self._apply_win32_corners()
             self._schedule_win32_topmost()
             return
 
         self.apply_taskbar(is_showing=True)
         self._connect_screen_watcher()
+        self._apply_win32_corners()
         self._apply_win32_topmost()
         self._schedule_win32_topmost()
+
+    def is_frameless_window(self) -> bool:
+        return self._is_frameless
+
+    def toggle_frameless_window(self):
+        value = not self._is_frameless
+        Settings().set("player/frameless_window", value)
+        self.set_frameless_window(value)
+
+    def set_frameless_window(self, is_frameless: bool):
+        is_frameless = bool(is_frameless)
+        if is_frameless == self._is_frameless:
+            return
+
+        self._is_frameless = is_frameless
+        window = self.parent()
+        was_visible = window.isVisible()
+        was_fullscreen = window.isFullScreen()
+        was_maximized = window.isMaximized()
+        saved_rect = window.normalGeometry() if was_maximized else window.geometry()
+
+        window.setWindowFlag(Qt.WindowType.FramelessWindowHint, is_frameless)
+        if was_visible:
+            if was_fullscreen:
+                window.showFullScreen()
+            elif was_maximized:
+                window.showMaximized()
+            else:
+                window.setGeometry(saved_rect)
+                window.show()
+            self._apply_win32_corners()
+            self._apply_win32_topmost()
+
+    def _on_geometry_changed(self, _event=None):
+        self._schedule_win32_topmost()
+        self._schedule_save_geometry()
+
+    def _schedule_save_geometry(self):
+        window = self.parent()
+        if (
+            window is None
+            or not window.isVisible()
+            or window.isMinimized()
+            or window.isFullScreen()
+            or self._is_in_tray
+        ):
+            return
+        self._save_geometry_timer.start()
+
+    def save_last_window_geometry(self):
+        window = self.parent()
+        if (
+            window is None
+            or not window.isVisible()
+            or window.isMinimized()
+            or window.isFullScreen()
+            or self._is_in_tray
+        ):
+            return
+
+        is_maximized = window.isMaximized()
+        rect = window.normalGeometry() if is_maximized else window.geometry()
+        if rect.width() < PLAYER_MIN_SIZE[0] or rect.height() < PLAYER_MIN_SIZE[1]:
+            return
+
+        payload = {
+            "b64": base64.b64encode(bytes(window.saveGeometry())).decode("ascii"),
+            "x": rect.x(),
+            "y": rect.y(),
+            "w": rect.width(),
+            "h": rect.height(),
+            "maximized": is_maximized,
+        }
+        with contextlib.suppress(Exception):
+            Settings().set(
+                "player/last_window_geometry",
+                json.dumps(payload, separators=(",", ":")),
+            )
+
+    def restore_last_window_geometry(self) -> bool:
+        raw = Settings().get("player/last_window_geometry")
+        if not raw or not isinstance(raw, str):
+            return False
+
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return False
+
+        if not isinstance(data, dict):
+            return False
+
+        x = data.get("x")
+        y = data.get("y")
+        w = data.get("w")
+        h = data.get("h")
+        if not all(isinstance(v, int) for v in (x, y, w, h)):
+            return False
+
+        w = max(w, PLAYER_MIN_SIZE[0])
+        h = max(h, PLAYER_MIN_SIZE[1])
+        target = QRect(x, y, w, h)
+        if not self._rect_on_any_screen(target):
+            return False
+
+        window = self.parent()
+        window.setGeometry(target)
+
+        return bool(data.get("maximized", False))
+
+    @staticmethod
+    def _rect_on_any_screen(rect: QRect) -> bool:
+        screens = QGuiApplication.screens()
+        if not screens:
+            return True
+        for screen in screens:
+            overlap = screen.availableGeometry().intersected(rect)
+            if overlap.width() >= 40 and overlap.height() >= 40:
+                return True
+        return False
+
+    def _apply_win32_corners(self):
+        if not env.IS_WINDOWS:
+            return
+        window = self.parent()
+        if window is None or not window.isVisible():
+            return
+        from gridplayer.utils.win32_window import apply_frameless_corners
+
+        apply_frameless_corners(window)
 
     def is_stay_on_top_available(self) -> bool:
         return not env.IS_LINUX
@@ -237,6 +389,7 @@ class WindowStateManager(ManagerBase):
 
         # after the question, which can save the playlist somewhere new
         self._ctx.commands.remember_last_playlist()
+        self.save_last_window_geometry()
 
         self.parent().hide()
 
@@ -334,6 +487,7 @@ class WindowStateManager(ManagerBase):
             restore_state = window.windowState()
 
         self._tray_restore_state = restore_state & ~Qt.WindowState.WindowMinimized
+        self.save_last_window_geometry()
 
         self._is_in_tray = True
 

@@ -225,6 +225,7 @@ PAGES = (
                 "player/color_scheme",
                 "player/one_instance",
                 "player/stay_on_top",
+                "player/frameless_window",
                 "player/start_maximized",
                 "player/start_fullscreen",
                 "player/inhibit_screensaver",

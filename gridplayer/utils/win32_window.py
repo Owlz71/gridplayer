@@ -23,11 +23,14 @@ from gridplayer.utils.qt import CAPTION_AS_BACKGROUND
 from gridplayer.widgets.canvas import WHITE, is_title_bar_themed, text_color_on
 
 _DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+_DWMWA_WINDOW_CORNER_PREFERENCE = 33
 _DWMWA_CAPTION_COLOR = 35
 _DWMWA_TEXT_COLOR = 36
 _DWMWA_BORDER_COLOR = 34
 _DWMWA_SYSTEMBACKDROP_TYPE = 38
 _DWMSBT_NONE = 1
+_DWMWCP_DONOTROUND = 1
+_DWMWCP_ROUND = 2
 
 _HWND_TOPMOST = ctypes.c_void_p(-1)
 _HWND_NOTOPMOST = ctypes.c_void_p(-2)
@@ -140,6 +143,31 @@ def set_window_topmost(widget: QWidget, is_topmost: bool) -> None:
         0,
         _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOACTIVATE,
     )
+
+
+def apply_frameless_corners(widget: QWidget) -> None:
+    """Give a frameless window Windows 11 native rounded corners and border."""
+    if not _is_windows_11() or QGuiApplication.platformName() != "windows":
+        return
+    if widget.windowHandle() is None:
+        return
+    if not (widget.windowFlags() & Qt.WindowType.FramelessWindowHint):
+        return
+
+    _load_dwmapi()
+    hwnd = wintypes.HWND(int(widget.winId()))
+    flat = widget.isFullScreen() or widget.isMaximized()
+    _dwm_set(
+        hwnd,
+        _DWMWA_WINDOW_CORNER_PREFERENCE,
+        _DWMWCP_DONOTROUND if flat else _DWMWCP_ROUND,
+    )
+    if not flat:
+        _dwm_set(
+            hwnd,
+            _DWMWA_BORDER_COLOR,
+            _colorref(QColor(current_colors()["border"])),
+        )
 
 
 def apply_native_background(widget: QWidget, *, create: bool = True) -> None:

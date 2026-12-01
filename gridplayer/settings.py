@@ -98,6 +98,8 @@ _default_settings = {
     "player/ask_before_delete": True,
     "player/one_instance": True,
     "player/stay_on_top": True,
+    "player/frameless_window": True,
+    "player/last_window_geometry": "",
     "player/start_maximized": False,
     "player/start_fullscreen": False,
     # the icon in the tray (the menu bar on macOS), and what goes there
@@ -251,7 +253,7 @@ _default_settings = {
     "video_defaults/external_subtitle_autodiscover": False,
     "video_defaults/random_loop": False,
     "video_defaults/muted": True,
-    "video_defaults/initial_state": VideoInitialState.PLAYING,
+    "video_defaults/initial_state": VideoInitialState.PAUSED,
     "video_defaults/rate": 1.0,
     "video_defaults/scale": 1.0,
     "video_defaults/zoom_to_cursor": False,

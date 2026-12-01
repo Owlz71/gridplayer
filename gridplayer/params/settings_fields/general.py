@@ -69,6 +69,15 @@ GENERAL_FIELDS: tuple[SettingField, ...] = (
         shown_if=lambda: not env.IS_LINUX,
     ),
     CheckboxField(
+        settings_key="player/frameless_window",
+        label=translate("SettingsDialog", "Borderless window"),
+        tooltip=translate(
+            "SettingsDialog",
+            "Hide the window title bar and frame. Drag the top edge or hold Alt"
+            " while dragging to move the window, and drag any edge to resize.",
+        ),
+    ),
+    CheckboxField(
         settings_key="player/start_maximized",
         label=translate("SettingsDialog", "Start with maximized window"),
     ),

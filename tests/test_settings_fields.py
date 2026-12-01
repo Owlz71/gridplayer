@@ -43,6 +43,7 @@ INTERNAL_SETTINGS = {
     "cookies/browser_source",
     "last_playlist",
     "player/grid_templates",
+    "player/last_window_geometry",
     "player/tray_note_shown",
     "recent_list_videos",
     "recent_list_playlists",

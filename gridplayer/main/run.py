@@ -55,7 +55,10 @@ def run_app():
 
     if Settings().get("player/start_fullscreen"):
         player.showFullScreen()
-    elif Settings().get("player/start_maximized"):
+    elif (
+        Settings().get("player/start_maximized")
+        or player._context.commands.was_last_maximized()
+    ):
         player.showMaximized()
     else:
         player.show()

@@ -39,6 +39,7 @@ from gridplayer.player.managers.tile_edit import TileEditManager
 from gridplayer.player.managers.tray import TrayManager
 from gridplayer.player.managers.video_blocks import VideoBlocksManager
 from gridplayer.player.managers.video_driver import VideoDriverManager
+from gridplayer.player.managers.window_frame import WindowFrameManager
 from gridplayer.player.managers.window_state import WindowStateManager
 from gridplayer.player.managers.zoom_select import ZoomSelectManager
 from gridplayer.utils.qt import CAPTION_AS_BACKGROUND
@@ -59,6 +60,7 @@ class Player(QWidget, ManagersManager):
         self.managers = {
             "video_driver": VideoDriverManager,
             "window_state": WindowStateManager,
+            "window_frame": WindowFrameManager,
             "video_blocks": VideoBlocksManager,
             "grid": GridManager,
             "grid_templates": GridTemplatesManager,
@@ -201,6 +203,7 @@ class Player(QWidget, ManagersManager):
                 ("set_single_mode_crop", "single_mode.apply_crop"),
                 ("set_pause_minimized", "window_state.set_pause_minimized"),
                 ("set_stay_on_top", "window_state.set_stay_on_top"),
+                ("set_frameless_window", "window_state.set_frameless_window"),
                 (
                     "set_show_overlay_border",
                     "video_blocks.set_show_overlay_border",
@@ -342,6 +345,8 @@ class Player(QWidget, ManagersManager):
                 ("window_state.closing", "cleanup"),
             ]
 
+        # outer border resize and top-strip drag for frameless windows go first
+        self.global_event_filters.append("window_frame")
         self.global_event_filters.append("mouse_hide")
         # takes a press on a line between cells before anything else would
         self.global_event_filters.append("grid_lines")

@@ -3366,6 +3366,12 @@ ACTIONS = MappingProxyType(
             "check_if": "is_stay_on_top",
             "show_if": "is_stay_on_top_available",
         },
+        "Borderless Window": {
+            "title": translate("Actions", "Borderless Window"),
+            "icon": "grid-fit",
+            "func": "frameless_window",
+            "check_if": "is_frameless_window",
+        },
         "Fullscreen": {
             "title": translate("Actions", "Fullscreen"),
             "key": "F",

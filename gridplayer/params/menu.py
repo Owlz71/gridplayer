@@ -893,6 +893,7 @@ SECTIONS = MappingProxyType(
             "About",
             "---",
             "Stay on Top",
+            "Borderless Window",
             "Fullscreen",
             "Minimize",
             "Quit",

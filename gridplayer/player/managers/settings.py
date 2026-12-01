@@ -49,6 +49,7 @@ class SettingsManager(ManagerBase):
     set_bookmarks_shared = pyqtSignal(bool)
     set_clipboard_watch = pyqtSignal(bool)
     set_stay_on_top = pyqtSignal(bool)
+    set_frameless_window = pyqtSignal(bool)
     sponsorblock_changed = pyqtSignal()
     tray_settings_changed = pyqtSignal()
     background_changed = pyqtSignal()
@@ -136,6 +137,7 @@ class SettingsManager(ManagerBase):
             "playlist/bookmarks_shared": self.set_bookmarks_shared,
             "streaming/clipboard_watch": self.set_clipboard_watch,
             "player/stay_on_top": self.set_stay_on_top,
+            "player/frameless_window": self.set_frameless_window,
         }
 
         changes = self._setting_changes(previous_settings, tuple(checks))
