@@ -3363,6 +3363,9 @@ def test_manager_has_mpv_draw_into_its_own_windows_where_it_can(
     monkeypatch.setattr(
         "gridplayer.utils.video_driver._qt_platform_name", lambda: platform
     )
+    monkeypatch.setattr(
+        "gridplayer.utils.video_driver.is_dxgi_hook_active", lambda: False
+    )
     settings = {
         "player/mpv_cpu_decoding": MpvCpuDecoding.OFF,
         "player/mpv_output": MpvOutput.WINDOW,

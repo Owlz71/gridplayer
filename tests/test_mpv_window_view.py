@@ -283,9 +283,22 @@ def test_direct_where_mpv_can_have_a_window(
     monkeypatch.setattr(env, "IS_WINDOWS", is_windows)
     monkeypatch.setattr(env, "IS_LINUX", is_linux)
     monkeypatch.setattr(video_driver, "_qt_platform_name", lambda: platform)
+    monkeypatch.setattr(video_driver, "is_dxgi_hook_active", lambda: False)
 
     assert video_driver.is_mpv_window_output(MpvOutput.WINDOW) is is_direct
     assert not video_driver.is_mpv_window_output(MpvOutput.READBACK)
+
+
+def test_direct_falls_back_when_dxgi_hook_active(monkeypatch):
+    from gridplayer.params.static import MpvOutput
+    from gridplayer.utils import video_driver
+
+    monkeypatch.setattr(env, "IS_WINDOWS", True)
+    monkeypatch.setattr(env, "IS_LINUX", False)
+    monkeypatch.setattr(video_driver, "_qt_platform_name", lambda: "windows")
+    monkeypatch.setattr(video_driver, "is_dxgi_hook_active", lambda: True)
+
+    assert not video_driver.is_mpv_window_output(MpvOutput.WINDOW)
 
 
 def test_a_window_with_no_room_gets_the_picture_stretched_over_it():

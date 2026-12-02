@@ -1,3 +1,7 @@
+import ctypes
+import logging
+import sys
+
 from PyQt6.QtGui import QGuiApplication
 
 from gridplayer.params import env
@@ -10,6 +14,20 @@ from gridplayer.utils.media_libs import (
     load_lib,
 )
 from gridplayer.utils.wayland_frames import compositor_draws_frames
+
+_log = logging.getLogger(__name__)
+
+# Known Windows overlay injectors that inline-hook dxgi.dll!IDXGISwapChain::Present
+# and crash when multiple MPV Direct D3D11 swap chains present concurrently.
+_DXGI_HOOK_DLLS = (
+    "RTSSHooks64.dll",
+    "RTSSHooks.dll",
+    "SpecialK64.dll",
+    "SpecialK32.dll",
+)
+_RTSS_SHARED_MEMORY = "RTSSSharedMemoryV2"
+_FILE_MAP_READ = 0x0004
+_dxgi_hook_warned = False
 
 # Hardware drivers hand VLC an X11 window to draw into, which Qt running on
 # Wayland natively doesn't have; each has a Software twin that paints
@@ -141,6 +159,44 @@ def is_mpv_gl_output(output: MpvOutput, picked: VideoDriver) -> bool:
     return output == MpvOutput.GL and session_video_driver(picked) == VideoDriver.MPV_HW
 
 
+def is_dxgi_hook_active() -> bool:
+    """Whether an incompatible Windows DXGI hook (such as RTSS) is active.
+
+    RivaTuner Statistics Server (RTSSHooks64.dll) inline-hooks
+    dxgi.dll!IDXGISwapChain::Present; presenting multiple MPV Direct D3D11
+    swap chains concurrently from one process crashes inside dxgi.dll with
+    0xc0000005. RTSS injects on first D3D11 creation, so we check both loaded
+    hook modules and RTSS's live shared-memory object.
+    """
+
+    if not env.IS_WINDOWS or sys.platform != "win32":
+        return False
+
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetModuleHandleW.restype = ctypes.c_void_p
+        kernel32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
+        for dll in _DXGI_HOOK_DLLS:
+            if kernel32.GetModuleHandleW(dll):
+                return True
+
+        kernel32.OpenFileMappingW.restype = ctypes.c_void_p
+        kernel32.OpenFileMappingW.argtypes = [
+            ctypes.c_uint32,
+            ctypes.c_bool,
+            ctypes.c_wchar_p,
+        ]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.OpenFileMappingW(_FILE_MAP_READ, False, _RTSS_SHARED_MEMORY)
+        if handle:
+            kernel32.CloseHandle(handle)
+            return True
+    except OSError:
+        return False
+
+    return False
+
+
 def is_mpv_window_output(output: MpvOutput) -> bool:
     """Whether Hardware MPV draws into a native window a cell itself: on Windows,
     and on Linux with an X11 window to give mpv. On Wayland a surface is only its
@@ -160,7 +216,18 @@ def is_mpv_window_output(output: MpvOutput) -> bool:
         return False
 
     if env.IS_WINDOWS:
-        return _qt_platform_name() == "windows"
+        if _qt_platform_name() != "windows":
+            return False
+        if is_dxgi_hook_active():
+            global _dxgi_hook_warned
+            if not _dxgi_hook_warned:
+                _dxgi_hook_warned = True
+                _log.warning(
+                    "DXGI overlay hook (e.g. RTSS) detected; falling back from"
+                    " MPV Direct to Copy output to avoid dxgi.dll crashes."
+                )
+            return False
+        return True
 
     return env.IS_LINUX and _qt_platform_name() == "xcb"
 
