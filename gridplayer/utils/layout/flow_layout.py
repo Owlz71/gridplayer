@@ -526,6 +526,13 @@ class FlowLayout:
             self.ids.append(video_id)
         return []
 
+    def prepend(self, video_ids: list[str]) -> list[str]:
+        """Insert new videos ahead of the first video."""
+        new_set = set(video_ids)
+        kept = [i for i in self.ids if i not in new_set]
+        self.ids = [*dict.fromkeys(video_ids), *kept]
+        return []
+
     def remove(self, video_id: str) -> None:
         self.ids = [i for i in self.ids if i != video_id]
 

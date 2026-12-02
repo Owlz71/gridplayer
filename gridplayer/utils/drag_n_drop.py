@@ -9,6 +9,7 @@ from __future__ import annotations
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication
 
+from gridplayer.params import env
 from gridplayer.params.static import DropAction
 
 _FILE_DROP_FORMATS = (
@@ -97,5 +98,8 @@ def modifiers_from_dnd_action(event) -> Qt.KeyboardModifier:
 def query_drop_modifiers(event=None) -> Qt.KeyboardModifier:
     mods = QApplication.queryKeyboardModifiers()
     mods |= modifiers_from_event(event)
-    mods |= modifiers_from_dnd_action(event)
+    # Only GNOME/XWayland encodes Shift in proposedAction; on Windows Explorer
+    # same-drive drags use MoveAction and browser links use LinkAction.
+    if env.IS_LINUX:
+        mods |= modifiers_from_dnd_action(event)
     return mods

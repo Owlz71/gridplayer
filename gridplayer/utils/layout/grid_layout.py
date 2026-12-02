@@ -451,6 +451,39 @@ class GridLayout:
     def add(self, video_ids: list[str]) -> list[str]:
         return self.place_in_empties(video_ids)
 
+    def insert_before_first(self, video_ids: list[str]) -> list[str]:
+        """Insert new videos ahead of the first occupied cell."""
+        if not video_ids:
+            return []
+
+        if not self.cells:
+            return self.place_in_empties(video_ids)
+
+        if not self.big_cells():
+            new_set = set(video_ids)
+            existing = [i for i in self.order() if i not in new_set]
+            self.cells = []
+            return self.place_in_empties([*dict.fromkeys(video_ids), *existing])
+
+        first = min(
+            (c for c in self.cells if c.video_id),
+            key=lambda c: (c.row, c.col),
+            default=None,
+        )
+        if first is None:
+            return self.place_in_empties(video_ids)
+
+        occ = self._occupied_map()
+        if (0, 0) not in occ:
+            return self.place_in_empties(video_ids)
+
+        leftover, rejected = self.drop_on_edge(
+            first.row, first.col, Direction.LEFT, list(video_ids)
+        )
+        if not rejected:
+            return leftover
+        return self.place_in_empties(video_ids)
+
     def remove(self, video_id: str) -> None:
         self.remove_video(video_id)
 

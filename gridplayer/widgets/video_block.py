@@ -292,7 +292,7 @@ class VideoBlock(QWidget):
         self._is_overlay_held_back = False
         self.overlay_hide_timer = QTimer(self)
         self.overlay_hide_timer.setSingleShot(True)
-        self.overlay_hide_timer.timeout.connect(self.hide_overlay)
+        self.overlay_hide_timer.timeout.connect(self.hide_overlay_on_timeout)
 
         self._in_progress_timer = QTimer(self)
         self._in_progress_timer.setSingleShot(True)
@@ -1381,6 +1381,12 @@ class VideoBlock(QWidget):
         return True
 
     def hide_overlay(self):
+        self._hide_overlay(fade=False)
+
+    def hide_overlay_on_timeout(self):
+        self._hide_overlay(fade=True)
+
+    def _hide_overlay(self, *, fade: bool):
         if self._ctx.is_drag_ui:
             return
 
@@ -1400,7 +1406,10 @@ class VideoBlock(QWidget):
         if not self._ctx.is_overlay_hide_on_timeout:
             return
 
-        self.overlay.hide()
+        if fade and hasattr(self.overlay, "fade_out"):
+            self.overlay.fade_out()
+        else:
+            self.overlay.hide()
 
     @only_initialized
     def time_changed(self, new_time):

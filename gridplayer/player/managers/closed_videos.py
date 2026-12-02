@@ -51,6 +51,7 @@ class ClosedVideosManager(ManagerBase):
         return {
             "remember_closed": self.remember,
             "reopen_closed_video": self.reopen,
+            "take_back_closed": self.take_back,
             "is_any_video_closed": lambda: bool(self._closes),
             "menu_generator_recently_closed": self.menu_generator,
         }
@@ -93,6 +94,22 @@ class ClosedVideosManager(ManagerBase):
             [self._reopened(c) for c in closed], [c.place for c in closed]
         )
         self.changed.emit()
+
+    def take_back(self, video_id: str) -> Video | None:
+        """The video the last close was, if it is the one asked for, out of the
+        closes and ready to play in its cell again: for a replaced video put back."""
+
+        if not self._closes:
+            return None
+
+        closed = self._closes[-1]
+        if len(closed) != 1 or closed[0].video.id != video_id:
+            return None
+
+        self._closes.pop()
+        self.changed.emit()
+
+        return self._reopened(closed[0])
 
     def menu_generator(self):
         """The closes, the last first: the video's name, and where it would

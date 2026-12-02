@@ -195,4 +195,4 @@ class ClipboardWatchManager(ManagerBase):
             return
 
         self._log.info(f"Auto-adding {len(urls)} video stream URL(s) from clipboard")
-        self._ctx.commands.add_media(urls)
+        self._ctx.commands.add_media_at_start(urls)

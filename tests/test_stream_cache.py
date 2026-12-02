@@ -116,6 +116,47 @@ def _wait_idle(timeout: float = 5.0) -> None:
         time.sleep(0.02)
 
 
+class TestStableVideoId:
+    """A site's page link and its short-lived media link are one video."""
+
+    PAGE = "https://hanime1.me/watch?v=102264"
+    CDN = "https://vdownload-3.hembed.com/102264-1080p.mp4?token=abc&expires=1"
+    CDN_LATER = "https://vdownload-8.hembed.com/102264-1080p.mp4?token=xyz&expires=2"
+
+    def test_the_page_and_every_media_link_share_a_key(self):
+        sc_cdn = "https://vdownload.hembed.com/102264-sc-1080p.mp4?secure=abc,123"
+        keys = {
+            stream_cache.cache_key(u)
+            for u in (self.PAGE, self.CDN, self.CDN_LATER, sc_cdn)
+        }
+
+        assert len(keys) == 1
+
+    def test_other_videos_and_other_links_keep_their_own_keys(self):
+        other = "https://hanime1.me/watch?v=102265"
+        plain = "https://example.com/a.mp4"
+
+        assert stream_cache.cache_key(other) != stream_cache.cache_key(self.PAGE)
+        assert stream_cache.stable_id(plain) is None
+
+    def test_a_copy_saved_under_a_media_link_is_found_by_the_page(self, cache_cfg):
+        root, _ = cache_cfg
+        legacy = root / "0123456789abcdef0123456789abcdef"
+        legacy.mkdir(parents=True)
+        (legacy / "video.mp4").write_bytes(b"video-data")
+        (legacy / stream_cache.META_FILENAME).write_text(
+            json.dumps({"url": self.CDN, "video_file": "video.mp4"}),
+            encoding="utf-8",
+        )
+
+        cached = stream_cache.lookup(self.PAGE)
+
+        assert cached is not None
+        assert cached.video_path.name == "video.mp4"
+        assert not legacy.exists()
+        assert stream_cache.has_valid_entry(self.CDN_LATER)
+
+
 class TestLookupAndRetention:
     def test_hit_returns_entry_and_refreshes_last_played(self, cache_cfg):
         root, _ = cache_cfg
@@ -597,11 +638,18 @@ class TestVideoBlockIntegration:
             # 3x standard button size
             assert btn.width() == vol_btn.width() * 3
             assert btn.height() == vol_btn.height() * 3
+            # Hidden visually until hovered, while keeping its hitbox placed
+            assert not btn.is_revealed()
+            assert overlay.volume_bar.isHidden()
             # Above progress bar and volume button, immediately left of volume
             assert btn.geometry().bottom() < bar.geometry().top()
             assert btn.geometry().bottom() < vol_btn.geometry().top()
-            assert btn.geometry().right() < overlay.volume_bar.geometry().left()
             assert btn.geometry().right() < vol_btn.geometry().left()
+            # Hovering volume reveals volume bar cleanly to the right of download
+            overlay._set_volume_hovered(True)
+            overlay.lay_out_now()
+            assert not overlay.volume_bar.isHidden()
+            assert btn.geometry().right() < overlay.volume_bar.geometry().left()
         finally:
             overlay.close()
 

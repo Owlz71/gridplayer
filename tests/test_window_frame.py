@@ -164,3 +164,67 @@ def test_frameless_edge_resize_and_alt_drag(mocker, monkeypatch):
     fake_handle.startSystemMove.assert_called_once()
 
     win.close()
+
+
+def test_top_right_window_controls_reveal_and_actions(monkeypatch):
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtGui import QMouseEvent
+
+    from gridplayer.player.managers.window_frame import WindowFrameManager
+    from gridplayer.widgets.window_controls import WindowControlsOverlay
+
+    win = QWidget()
+    win.setWindowFlags(Qt.WindowType.FramelessWindowHint)
+    win.setGeometry(100, 100, 500, 360)
+    win.show()
+
+    ctx = SimpleNamespace(video_blocks=[], is_drag_ui=False)
+    mgr = WindowFrameManager(context=ctx, parent=win)
+    monkeypatch.setattr(
+        "gridplayer.player.managers.window_frame.is_modal_open", lambda: False
+    )
+
+    # Initially hidden (not even created until hovered)
+    assert mgr._controls is None
+
+    # Hovering the top-right video's close button area (~22px inset) must NOT reveal it
+    video_close_pos = win.mapToGlobal(QPoint(478, 22))
+    monkeypatch.setattr(
+        "gridplayer.player.managers.window_frame.QCursor.pos",
+        lambda: video_close_pos,
+    )
+    move_inner = QMouseEvent(
+        QEvent.Type.MouseMove,
+        QPoint(478, 22).toPointF(),
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    mgr.mouse_move(move_inner)
+    assert mgr._controls is None
+
+    # Moving to the very top-right rim/corner reveals minimalist window controls
+    top_right = win.mapToGlobal(QPoint(480, 4))
+    monkeypatch.setattr(
+        "gridplayer.player.managers.window_frame.QCursor.pos",
+        lambda: top_right,
+    )
+    move = QMouseEvent(
+        QEvent.Type.MouseMove,
+        QPoint(480, 4).toPointF(),
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    mgr.mouse_move(move)
+    assert isinstance(mgr._controls, WindowControlsOverlay)
+    assert mgr._controls.isVisible()
+
+    # Clicking maximize toggles maximized state, close closes window
+    mgr._on_toggle_maximize()
+    assert win.isMaximized()
+    mgr._on_toggle_maximize()
+    assert not win.isMaximized()
+
+    mgr.cleanup()
+    win.close()

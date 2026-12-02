@@ -72,8 +72,11 @@ def test_a_big_cell_shows_all_of_them(overlay):
         "label_progress",
         "progress_bar",
         "volume_button",
-        "volume_bar",
     }
+
+    # Volume bar reveals only when hovering the volume control
+    overlay._set_volume_hovered(True)
+    assert "volume_bar" in _shown(overlay)
 
 
 def _gone_as_it_shrinks(overlay, sizes) -> dict[str, int]:
@@ -94,6 +97,7 @@ def _gone_as_it_shrinks(overlay, sizes) -> dict[str, int]:
 
 
 def test_they_go_a_few_at_a_time_as_it_gets_narrower(overlay):
+    overlay._set_volume_hovered(True)
     gone = _gone_as_it_shrinks(overlay, [(w, 360) for w in range(640, 20, -2)])
 
     order = [
@@ -113,6 +117,7 @@ def test_they_go_a_few_at_a_time_as_it_gets_narrower(overlay):
 
 
 def test_they_go_a_few_at_a_time_as_it_gets_shorter(overlay):
+    overlay._set_volume_hovered(True)
     overlay.set_info_label("Speed 1.5x")
     gone = _gone_as_it_shrinks(overlay, [(640, h) for h in range(360, 20, -2)])
 
@@ -239,13 +244,13 @@ def test_a_tiles_buttons_are_in_the_title_row_before_close(overlay):
 
     overlay.set_cell_size_controls(False, False, has_tile_buttons=True)
 
+    # Lock button is intentionally kept hidden for a cleaner overlay UI
     assert _tile_buttons_shown(overlay) == {
         "fill_space_button",
         "fit_video_button",
-        "lock_tile_button",
     }
     row = overlay.title_bar
-    assert row.indexOf(overlay.lock_tile_button) < row.indexOf(overlay.exit_button)
+    assert row.indexOf(overlay.fit_video_button) < row.indexOf(overlay.exit_button)
     _fits(overlay)
 
 
@@ -255,12 +260,12 @@ def test_a_tiles_buttons_go_before_its_name_and_close(overlay):
     for width in range(640, 20, -2):
         overlay.resize(width, 360)
         shown = _shown(overlay) | _tile_buttons_shown(overlay)
-        for name in ("lock_tile_button", "label_text", "exit_button"):
+        for name in ("fit_video_button", "label_text", "exit_button"):
             if name not in shown:
                 gone.setdefault(name, width)
         _fits(overlay)
 
-    assert gone["lock_tile_button"] > gone["label_text"] > gone["exit_button"]
+    assert gone["fit_video_button"] > gone["label_text"] > gone["exit_button"]
 
 
 def test_a_tiles_buttons_say_what_it_can_do_and_is(overlay):
@@ -273,12 +278,28 @@ def test_a_tiles_buttons_say_what_it_can_do_and_is(overlay):
     assert overlay.lock_tile_button.is_down
 
 
-def test_in_mosaic_a_tile_has_bigger_smaller_and_its_lock(overlay):
+def test_in_mosaic_lock_button_stays_hidden(overlay):
     overlay.set_cell_size_controls(
         True, False, has_tile_buttons=True, has_fill_buttons=False
     )
 
-    assert _tile_buttons_shown(overlay) == {"lock_tile_button"}
+    assert _tile_buttons_shown(overlay) == set()
     assert overlay.has_cell_size_buttons()
-    assert overlay.has_tile_buttons()
+    assert not overlay.has_tile_buttons()
     _fits(overlay)
+
+
+def test_url_label_is_hidden_in_overlay(overlay):
+    overlay.set_label("https://hanime1.me/watch?v=102264")
+    assert "label_text" not in _shown(overlay)
+
+    overlay.set_label("Episode 01.mp4")
+    assert "label_text" in _shown(overlay)
+
+
+def test_fade_out_hides_overlay_cleanly(overlay):
+    overlay.fade_out()
+    assert overlay._fade_anim.state() == overlay._fade_anim.State.Running
+    overlay.show()
+    assert overlay._fade_anim.state() == overlay._fade_anim.State.Stopped
+    assert overlay._fade_alpha == 1.0

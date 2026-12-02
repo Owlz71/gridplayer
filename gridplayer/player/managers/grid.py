@@ -1,5 +1,6 @@
 import contextlib
 import dataclasses
+import functools
 import math
 import random
 from collections.abc import Mapping, Sequence
@@ -162,6 +163,90 @@ def _as_boxes(rects: Mapping[str, Rect], width: float, height: float) -> dict[st
     return {i: rect.as_box(width, height) for i, rect in rects.items()}
 
 
+def _horizontal_band_edges(existing: Mapping[str, Box]) -> list[float]:
+    raw = sorted(
+        {
+            0.0,
+            1.0,
+            *(b.top for b in existing.values()),
+            *(b.bottom for b in existing.values()),
+        }
+    )
+    edges = [0.0]
+    for y in raw:
+        if y - edges[-1] >= 0.02 and 1.0 - y >= 0.02:
+            edges.append(y)
+    edges.append(1.0)
+    return edges
+
+
+def _squeeze_tiles_for_top_row(
+    existing: Mapping[str, Box],
+    shape: float,
+    page_shape: float,
+    area_h: float,
+) -> tuple[float, dict[str, Box], set[str]]:
+    """Reserve a full-width top row for a new landscape video, compressing rows
+    below from the bottom row upward and reporting tiles whose height shrank."""
+
+    edges = _horizontal_band_edges(existing)
+    heights = [edges[i + 1] - edges[i] for i in range(len(edges) - 1)]
+    min_band_share = max(MIN_CELL / max(area_h, 1.0), 0.08)
+    min_heights = [min(h, max(min_band_share, h * 0.38)) for h in heights]
+
+    ideal = page_shape / max(shape, 0.1)
+    cap = 0.48 if len(heights) <= 1 else 0.36
+    max_available = max(0.15, 1.0 - sum(min_heights))
+    row_h = max(0.15, min(ideal, cap, max_available))
+
+    if min(b.top for b in existing.values()) >= row_h - 1e-3:
+        return row_h, dict(existing), set()
+
+    new_heights = list(heights)
+    excess = sum(new_heights) - (1.0 - row_h)
+    for i in range(len(new_heights) - 1, -1, -1):
+        if excess <= 1e-6:
+            break
+        give = max(0.0, new_heights[i] - min_heights[i])
+        take = min(excess, give)
+        if take > 1e-6:
+            new_heights[i] -= take
+            excess -= take
+
+    total_new = sum(new_heights)
+    if total_new > 0 and abs(total_new - (1.0 - row_h)) > 1e-6:
+        scale = (1.0 - row_h) / total_new
+        new_heights = [h * scale for h in new_heights]
+
+    new_edges = [row_h]
+    for h in new_heights:
+        new_edges.append(new_edges[-1] + h)
+    new_edges[-1] = 1.0
+
+    def remap_y(y: float) -> float:
+        if y <= edges[0]:
+            return new_edges[0]
+        if y >= edges[-1]:
+            return 1.0
+        for i in range(len(heights)):
+            if y <= edges[i + 1] + 1e-9:
+                span = edges[i + 1] - edges[i]
+                t = 0.0 if span <= 0 else (y - edges[i]) / span
+                return new_edges[i] + t * (new_edges[i + 1] - new_edges[i])
+        return 1.0
+
+    remapped: dict[str, Box] = {}
+    squeezed: set[str] = set()
+    for vid, box in existing.items():
+        top = remap_y(box.top)
+        bottom = remap_y(box.bottom)
+        if (bottom - top) < (box.bottom - box.top) - 1e-3:
+            squeezed.add(vid)
+        remapped[vid] = Box(box.left, top, box.right, bottom)
+
+    return row_h, remapped, squeezed
+
+
 class GridManager(ManagerBase):
     warning = pyqtSignal(str)
     layout_changed = pyqtSignal()
@@ -170,6 +255,16 @@ class GridManager(ManagerBase):
     tiles_settled = pyqtSignal()
     # what there is to undo or redo
     undo_changed = pyqtSignal()
+    # a change made on its own that can be taken back for a moment: what to
+    # say about it, and what takes it back
+    undo_offered = pyqtSignal(str, object)
+
+    # set while the clipboard's videos are added: the layout is made to have
+    # room for them (see add_media_at_start), and new videos insert ahead of
+    # the first existing one
+    _is_growing = False
+    _is_prepending = False
+    _growth: dict | None = None
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -244,6 +339,8 @@ class GridManager(ManagerBase):
         self._empty_positions = {}
         self._add_anchor = None
         self._reloading = False
+        self._pending_shape_adds: dict[str, tuple] = {}
+        self._pending_free_snapshot: tuple | None = None
 
         self._grid = CellLayout(self.parent())
         self._grid.laid_out.connect(self._stack_tiles)
@@ -336,6 +433,7 @@ class GridManager(ManagerBase):
             "cancel_grid_change": self.cancel_grid_change,
             "end_grid_change": self.end_grid_change,
             "is_grid_fixed": lambda: self._is_fixed,
+            "add_media_at_start": self.add_media_at_start,
             "make_grid_fixed": self.make_grid_fixed,
             "set_grid_editing": self.set_grid_editing,
             "place_grid_cell": self.cmd_place_grid_cell,
@@ -466,6 +564,7 @@ class GridManager(ManagerBase):
         """The grid as a playlist or a snapshot has it: nothing done before
         is to be undone in it."""
 
+        self._pending_shape_adds.clear()
         self.forget_grid_changes()
         self._load_grid_state(state)
 
@@ -549,6 +648,7 @@ class GridManager(ManagerBase):
         """A change made over time, a line dragged: undone as one, once it
         ends (see end_grid_change)."""
 
+        self._pending_shape_adds.clear()
         self._change_start = self._started()
 
     def end_grid_change(self) -> None:
@@ -945,11 +1045,123 @@ class GridManager(ManagerBase):
             self.cmd_layout_drop(videos, None, anchor, DropZone.CENTER, False)
             return []
 
+        if self._is_growing:
+            self._make_room(len(videos))
+
+        if self._is_free and self._free.tiles:
+            pre_free = self._free_snapshot()
+        else:
+            pre_free = None
+
         videos = self._clip_videos(videos)
         if not videos or not self._is_room_for(len(videos)):
             return []
 
-        return self._ctx.commands.add_video_blocks(videos)
+        was_prepending = self._is_prepending
+        prev_snapshot = self._pending_free_snapshot
+        self._is_prepending = True
+        self._pending_free_snapshot = pre_free
+        try:
+            return self._ctx.commands.add_video_blocks(videos)
+        finally:
+            self._is_prepending = was_prepending
+            self._pending_free_snapshot = prev_snapshot
+
+    def add_media_at_start(self, uris) -> None:
+        """Videos added without a question asked ahead of the first video, with
+        the layout made to have room: a Fixed Grid grows a row if full, Free
+        Tiles breaks the lock on the first locked tile if there is no room.
+        Offered to be taken back for a few seconds."""
+
+        before = list(self._ctx.video_blocks.video_ids)
+        before_state = self.grid_state()
+        self._growth = {"before": before, "state": before_state}
+        self._is_growing = True
+        try:
+            self._ctx.commands.add_media(uris)
+        finally:
+            self._is_growing = False
+            growth, self._growth = self._growth, None
+
+        known = set(before)
+        added = [i for i in self._ctx.video_blocks.video_ids if i not in known]
+        if not added:
+            return
+
+        self.undo_offered.emit(
+            translate("Undo", "Added from the clipboard"),
+            functools.partial(self._undo_added, added, growth),
+        )
+
+    def _make_room(self, count: int) -> None:
+        if not self._is_fixed:
+            return
+
+        capacity = self._layout.free_capacity()
+        if capacity is None or capacity >= count:
+            return
+
+        grid = self._grid_layout
+        rows, cols, preallocate = grid.max_rows, grid.max_cols, grid.preallocate
+        grown = rows
+        while capacity < count and grown < MAX_FIXED_SIZE:
+            grown += 1
+            capacity += cols
+
+        if grown == rows:
+            return
+
+        if self._resize_fixed(grown, cols, preallocate):
+            self._keep_fixed(grown, cols)
+            if self._growth is not None:
+                self._growth["fixed"] = (rows, cols, preallocate)
+
+    def _undo_added(self, video_ids, growth) -> None:
+        existing = [i for i in video_ids if self._ctx.video_blocks.by_video_id(i)]
+        if existing:
+            self._ctx.commands.remove_video_blocks(existing)
+            self.reload_video_grid()
+
+        before = growth.get("before")
+        before_state = growth.get("state")
+        if (
+            before_state is not None
+            and before is not None
+            and set(self._ctx.video_blocks.video_ids) == set(before)
+        ):
+            self._restore(before_state, self.grid_state())
+            return
+
+        fixed = growth.get("fixed")
+        if fixed and self._is_fixed:
+            rows, cols, preallocate = fixed
+            # only where no video has to go for it
+            if not self._grid_layout.copy().resize(rows, cols, preallocate) and (
+                self._resize_fixed(rows, cols, preallocate)
+            ):
+                self._keep_fixed(rows, cols)
+
+        unlocked = growth.get("unlocked")
+        if unlocked and self._is_free and unlocked in self._free.tiles:
+            self._free.set_locked(unlocked, True)
+            self._grid.invalidate()
+
+    def _unlock_first_tile(self) -> None:
+        locked = [i for i in self._free.tiles if i in self._free.locked]
+        if not locked:
+            return
+
+        # Break the lock on the top-most / first locked tile on screen
+        target = min(
+            locked,
+            key=lambda vid: (
+                round(self._free.tiles[vid].top, 3),
+                round(self._free.tiles[vid].left, 3),
+            ),
+        )
+        self._free.set_locked(target, False)
+        if self._growth is not None:
+            self._growth["unlocked"] = target
 
     def _is_room_for(self, count: int) -> bool:
         """In Free Tiles, whether there is room for so many videos more, or
@@ -960,6 +1172,11 @@ class GridManager(ManagerBase):
 
         tiles = self._free.filled(*self._area_size())
         if not tiles.add([f"new {index}" for index in range(count)]):
+            return True
+
+        # no question for the clipboard's: the first tile locked gives way
+        if self._is_growing:
+            self._unlock_first_tile()
             return True
 
         return self._ask_to_arrange(
@@ -1622,8 +1839,11 @@ class GridManager(ManagerBase):
         is_reordered: bool | None = None,
         cache: ArrangeCache | None = None,
         is_resizing: bool = False,
+        prepend_ids: Sequence[str] = (),
     ) -> None:
-        boxes = self._arranged(is_reordered, cache, is_resizing)
+        boxes = self._arranged(
+            is_reordered, cache, is_resizing, prepend_ids=prepend_ids
+        )
         if boxes is None:
             return
 
@@ -1641,6 +1861,7 @@ class GridManager(ManagerBase):
         is_reordered: bool | None = None,
         cache: ArrangeCache | None = None,
         is_resizing: bool = False,
+        prepend_ids: Sequence[str] = (),
     ) -> dict[str, Box] | None:
         """Where Arrange Tiles puts the tiles now, as shares of the area
         (see cmd_arrange_tiles); None if there is no room for them. While
@@ -1665,11 +1886,24 @@ class GridManager(ManagerBase):
         for walls in (self._locked_rects(rects), {}):
             if self._is_mosaic and walls:
                 boxes = self._arranged_giving(
-                    walls, rects, width, height, is_reordered, cache, is_resizing
+                    walls,
+                    rects,
+                    width,
+                    height,
+                    is_reordered,
+                    cache,
+                    is_resizing,
+                    prepend_ids=prepend_ids,
                 )
             else:
                 boxes = self._arranged_around(
-                    walls, rects, width, height, is_reordered, cache
+                    walls,
+                    rects,
+                    width,
+                    height,
+                    is_reordered,
+                    cache,
+                    prepend_ids=prepend_ids,
                 )
                 if boxes is not None:
                     boxes.update(_as_boxes(walls, width, height))
@@ -1686,6 +1920,7 @@ class GridManager(ManagerBase):
         is_reordered: bool,
         cache: ArrangeCache | None,
         is_kept: bool,
+        prepend_ids: Sequence[str] = (),
     ) -> dict[str, Box] | None:
         """Mosaic: the others arranged around the locked tiles, each made
         a little bigger or smaller where that closes a gap (see
@@ -1704,7 +1939,7 @@ class GridManager(ManagerBase):
             width,
             height,
             walls,
-            *self._to_arrange(walls, rects, width, height),
+            *self._to_arrange(walls, rects, width, height, prepend_ids=prepend_ids),
             is_reordered,
             cache,
             gives,
@@ -1733,13 +1968,14 @@ class GridManager(ManagerBase):
         height: float,
         is_reordered: bool,
         cache: ArrangeCache | None = None,
+        prepend_ids: Sequence[str] = (),
     ) -> dict[str, Box] | None:
         # the tiles but the walls, arranged around those (see arrange_around)
         return arrange_around(
             width,
             height,
             list(walls.values()),
-            *self._to_arrange(walls, rects, width, height),
+            *self._to_arrange(walls, rects, width, height, prepend_ids=prepend_ids),
             is_reordered,
             cache,
         )
@@ -1750,13 +1986,38 @@ class GridManager(ManagerBase):
         rects: Mapping[str, Rect],
         width: float,
         height: float,
+        prepend_ids: Sequence[str] = (),
     ) -> tuple[list[str], dict[str, Rect], dict[str, float], int]:
         # what arranging the tiles but the walls takes: their videos, where
         # they are read in their order, their shapes and the crop limit
-        ids = [i for i in self._ctx.video_blocks.video_ids if i not in walls]
+        prepend_set = set(prepend_ids)
+        ordered_prepends = [i for i in prepend_ids if i not in walls]
+        rest = [
+            i
+            for i in self._ctx.video_blocks.video_ids
+            if i not in walls and i not in prepend_set
+        ]
+        ids = [*ordered_prepends, *rest]
+        at = self._read_at(rects, width, height)
+        if ordered_prepends:
+            first = min(
+                (at[i] for i in rest if i in at),
+                key=lambda r: (round(r.top, 3), round(r.left, 3)),
+                default=Rect(0.0, 0.0, max(float(width), 1.0), max(float(height), 1.0)),
+            )
+            anchors = {
+                i: Rect(
+                    first.left - 0.5 + idx * 0.01,
+                    first.top - 0.5,
+                    max(first.right, first.left + 1.0) + idx * 0.01,
+                    max(first.bottom, first.top + 1.0),
+                )
+                for idx, i in enumerate(ordered_prepends)
+            }
+            at = {**anchors, **at}
         return (
             ids,
-            self._read_at(rects, width, height),
+            at,
             {i: self._shape_of(i) for i in ids},
             self._tile_crop,
         )
@@ -2121,7 +2382,84 @@ class GridManager(ManagerBase):
         self._grid.invalidate()
         self.layout_changed.emit()
 
-    def _add_tiles(self, video_ids: list[str], is_any_gone: bool = False) -> None:
+    def _free_snapshot(self) -> tuple:
+        return (
+            dict(self._free.tiles),
+            set(self._free.locked),
+            dict(self._free.homes),
+            self._free.page_shape,
+            self._free.page_height,
+        )
+
+    def _restore_free_snapshot(self, snap: tuple) -> None:
+        tiles, locked, homes, page_shape, page_height = snap
+        self._free.tiles = dict(tiles)
+        self._free.locked = set(locked)
+        self._free.homes = dict(homes)
+        self._free.page_shape = page_shape
+        self._free.page_height = page_height
+
+    def _apply_shaped_prepend(self, video_id: str) -> None:
+        shape = self._shape_of(video_id)
+        if shape > 1.0:
+            self._place_landscape_first_row(video_id, shape)
+        else:
+            self._place_portrait_first_left(video_id)
+
+    def _place_landscape_first_row(self, video_id: str, shape: float) -> None:
+        """Place a landscape video full-width across Row 1, squeezing existing
+        rows from the bottom row upward and breaking locks on squeezed tiles."""
+
+        width, height = self._area_size()
+        self._free.fill(width, height)
+        existing = {i: box for i, box in self._free.tiles.items() if i != video_id}
+        if not existing:
+            self._free.tiles = {video_id: FULL_BOX}
+            self._free.locked.discard(video_id)
+            self._free.homes.pop(video_id, None)
+            self._unshaped.discard(video_id)
+            self._arranged_at = (width, height)
+            self._grid.invalidate()
+            return
+
+        row_h, remapped, squeezed = _squeeze_tiles_for_top_row(
+            existing, shape, self._free.page_shape, height
+        )
+        for vid in squeezed:
+            self._free.locked.discard(vid)
+            self._free.homes.pop(vid, None)
+        for vid, box in remapped.items():
+            if vid in self._free.locked:
+                self._free.homes[vid] = (box, float(width), float(height))
+
+        self._free.tiles = {video_id: Box(0.0, 0.0, 1.0, row_h), **remapped}
+        self._free.locked.discard(video_id)
+        self._free.homes.pop(video_id, None)
+        self._unshaped.discard(video_id)
+        self._arranged_at = (width, height)
+        self._grid.invalidate()
+
+    def _place_portrait_first_left(self, video_id: str) -> None:
+        """Place a portrait video in the leftmost cell of Row 1, breaking only
+        that top-left tile's lock if needed."""
+
+        existing = {i: box for i, box in self._free.tiles.items() if i != video_id}
+        if existing:
+            first = min(
+                existing,
+                key=lambda i: (round(existing[i].top, 3), round(existing[i].left, 3)),
+            )
+            self._free.locked.discard(first)
+            self._free.homes.pop(first, None)
+        self._arrange(prepend_ids=[video_id])
+
+    def _add_tiles(
+        self,
+        video_ids: list[str],
+        is_any_gone: bool = False,
+        *,
+        prepend: bool = False,
+    ) -> None:
         """New videos' tiles put where there is room on the window, made
         their videos' shapes once those are known (see _fit_tiles_to_shapes).
         In Mosaic, all of them arranged again, some new or gone."""
@@ -2130,6 +2468,21 @@ class GridManager(ManagerBase):
         if video_ids:
             # the room beside the tiles' page too
             self._free.fill(*self._area_size())
+        if prepend and video_ids and self._free.tiles:
+            unknown = [i for i in video_ids if not self._is_shape_known(i)]
+            if unknown:
+                snap = self._pending_free_snapshot or self._free_snapshot()
+                for vid in unknown:
+                    self._pending_shape_adds[vid] = snap
+                self._arrange(prepend_ids=video_ids)
+                return
+
+            if self._pending_free_snapshot is not None:
+                self._restore_free_snapshot(self._pending_free_snapshot)
+            for vid in video_ids:
+                self._apply_shaped_prepend(vid)
+            return
+
         # none placed yet, or no room for some: all of them arranged anew
         is_no_room = self._free.add(video_ids)
         if is_no_room or (self._is_mosaic and (video_ids or is_any_gone)):
@@ -2139,6 +2492,28 @@ class GridManager(ManagerBase):
         """Tiles made for videos whose shapes were not known then, now that
         they are: arranged anew if none was moved since, else each made its
         video's shape inside it."""
+
+        ready = [i for i in list(self._pending_shape_adds) if self._is_shape_known(i)]
+        if ready:
+            self._arrange_timer.stop()
+            applied_landscape = False
+            live_ids = set(self._ctx.video_blocks.video_ids)
+            for vid in ready:
+                snap = self._pending_shape_adds.pop(vid, None)
+                expected = live_ids - {vid} - set(self._pending_shape_adds)
+                if snap is not None and set(snap[0]) == expected:
+                    self._restore_free_snapshot(snap)
+                shape = self._shape_of(vid)
+                if shape > 1.0:
+                    self._place_landscape_first_row(vid, shape)
+                    applied_landscape = True
+                else:
+                    self._place_portrait_first_left(vid)
+                self._unshaped.discard(vid)
+            self._grid.invalidate()
+            self.layout_changed.emit()
+            if applied_landscape and not (self._unshaped & live_ids):
+                return
 
         shaped = {i for i in self._unshaped if self._is_shape_known(i)}
         if not shaped:
@@ -2482,16 +2857,26 @@ class GridManager(ManagerBase):
         if gone:
             self._keep_tiles_shown()
         for video_id in gone:
+            self._pending_shape_adds.pop(video_id, None)
             self._layout.remove(video_id)
         new_ids = [
             i for i in self._ctx.video_blocks.video_ids if not self._layout.contains(i)
         ]
 
         if self._is_free:
-            self._add_tiles(new_ids, is_any_gone=bool(gone))
+            self._add_tiles(
+                new_ids, is_any_gone=bool(gone), prepend=self._is_prepending
+            )
             return
 
-        leftover = self._layout.add(new_ids)
+        if self._is_prepending and new_ids:
+            leftover = (
+                self._grid_layout.insert_before_first(new_ids)
+                if self._is_fixed
+                else self._flow.prepend(new_ids)
+            )
+        else:
+            leftover = self._layout.add(new_ids)
         if self._is_fixed:
             self._grid_layout.compact_edges()
         if leftover:
@@ -2587,14 +2972,55 @@ class GridManager(ManagerBase):
             return
 
         if is_replace:
+            old_video = dst.video_params
+            if old_video is not None:
+                old_video = old_video.model_copy(deep=True)
             videos = self._replace_cell_video(dst, videos)
-            dst_id = dst.video_id
+            new_id = dst.video_id
+            dst_id = new_id
             zone = DropZone.AFTER
             if not videos:
                 self.layout_changed.emit()
+                self._offer_replace_undo(old_video, new_id, [])
                 return
 
+            self._place_dropped_ids(videos, row, col, zone, dst_id)
+            self._offer_replace_undo(old_video, new_id, [v.id for v in videos])
+            return
+
         self._place_dropped_ids(videos, row, col, zone, dst_id)
+
+    def _offer_replace_undo(self, old_video, new_id, extra_ids) -> None:
+        if old_video is None or old_video.read_as_list:
+            return
+
+        old_video = old_video.model_copy(deep=True)
+        self.undo_offered.emit(
+            translate("Undo", "Video replaced"),
+            functools.partial(self._undo_replace, old_video, new_id, extra_ids),
+        )
+
+    def _undo_replace(self, old_video, new_id, extra_ids) -> None:
+        block = self._ctx.video_blocks.by_video_id(new_id)
+        if block is None:
+            return
+
+        extras = [i for i in extra_ids if self._ctx.video_blocks.by_video_id(i)]
+        if extras:
+            self._ctx.commands.remove_video_blocks(extras)
+
+        # as it was closed, with its list kept if that was let go of since
+        video = self._ctx.commands.take_back_closed(old_video.id) or old_video
+
+        block.set_video(video)
+        self._ctx.video_blocks.reindex(block)
+        self._layout.replace_id(new_id, block.video_id)
+        if self._is_mosaic:
+            self._unshaped.add(block.video_id)
+        self.forget_grid_changes()
+        if extras:
+            self.reload_video_grid()
+        self.layout_changed.emit()
 
     def _replace_cell_video(self, dst, videos):
         old_id = dst.video_id

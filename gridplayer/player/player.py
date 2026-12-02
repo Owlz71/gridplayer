@@ -37,6 +37,7 @@ from gridplayer.player.managers.snapshots import SnapshotsManager
 from gridplayer.player.managers.stream_proxy import StreamProxyManager
 from gridplayer.player.managers.tile_edit import TileEditManager
 from gridplayer.player.managers.tray import TrayManager
+from gridplayer.player.managers.undo_toast import UndoToastManager
 from gridplayer.player.managers.video_blocks import VideoBlocksManager
 from gridplayer.player.managers.video_driver import VideoDriverManager
 from gridplayer.player.managers.window_frame import WindowFrameManager
@@ -88,6 +89,7 @@ class Player(QWidget, ManagersManager):
             "stream_proxy": StreamProxyManager,
             "add_videos": AddVideosManager,
             "clipboard_watch": ClipboardWatchManager,
+            "undo_toast": UndoToastManager,
             "recent_list": RecentListManager,
             "dialogs": DialogsManager,
             "settings": SettingsManager,
@@ -117,6 +119,9 @@ class Player(QWidget, ManagersManager):
                 ("pause_on_minimize", "video_blocks.cmd_all_pause"),
                 ("away_changed", "screensaver.set_away"),
                 ("away_changed", "video_blocks.update_on_show"),
+            ],
+            "window_frame": [
+                ("window_state.closing", "cleanup"),
             ],
             "grid": [
                 ("warning", "dialogs.warning"),
@@ -316,6 +321,11 @@ class Player(QWidget, ManagersManager):
             ],
             "clipboard_watch": [
                 ("settings.set_clipboard_watch", "set_enabled"),
+                ("window_state.closing", "cleanup"),
+            ],
+            "undo_toast": [
+                ("grid.undo_offered", "offer"),
+                ("playlist.playlist_closed", "dismiss"),
                 ("window_state.closing", "cleanup"),
             ],
             "recent_list": [

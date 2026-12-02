@@ -286,7 +286,49 @@ class OverlayDownloadButton(OverlayButtonDynamic):
         self.setMinimumSize(side, side)
         self.setMaximumSize(side, side)
         self._state = "idle"
+        self._reveal_on_hover = True
         self.setToolTip("Download stream (E)")
+
+    def is_revealed(self) -> bool:
+        return not self._reveal_on_hover or self._is_down or self.is_under_pointer()
+
+    def shadow(self):
+        if not self.is_revealed():
+            return None
+
+        return super().shadow()
+
+    def paintEvent(self, event):
+        if not self.is_revealed():
+            return
+
+        super().paintEvent(event)
+
+    def _repaint_with_shadow(self):
+        self.update()
+        parent = self.parentWidget()
+        if parent is None:
+            return
+
+        from gridplayer.widgets.video_overlay_elements import BOX_SHADOW_MARGIN
+
+        reach = BOX_SHADOW_MARGIN
+        rect = self.geometry().adjusted(-reach, -reach, reach, reach)
+        parent.update(rect)
+        grandparent = parent.parentWidget()
+        if grandparent is not None:
+            origin = self.mapTo(grandparent, self.rect().topLeft())
+            grandparent.update(
+                QRect(origin, self.size()).adjusted(-reach, -reach, reach, reach)
+            )
+
+    def enterEvent(self, event):
+        self._repaint_with_shadow()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._repaint_with_shadow()
+        super().leaveEvent(event)
 
     def box_radius(self) -> float:
         return min(self.width(), self.height()) * 0.34

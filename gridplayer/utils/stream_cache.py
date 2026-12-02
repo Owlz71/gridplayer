@@ -186,8 +186,83 @@ def stream_cache_dir(setting_value: str | None = None) -> Path:
     return default_stream_cache_dir()
 
 
+# Sites whose links change on every visit (signed CDN tokens, mirrors) but carry a
+# stable video id: the cache is keyed by that id, so the page link and the
+# short-lived media link of one video are the same entry.
+_SITE_ID_PATTERNS = (
+    (
+        "hanime1",
+        re.compile(
+            r"^https?://(?:[\w-]+\.)*hanime1\.\w+/watch\?(?:[^#]*&)?v=(\d+)", re.I
+        ),
+    ),
+    (
+        "hanime1",
+        re.compile(
+            r"^https?://(?:[\w-]+\.)*hembed\.com/(?:.*/)?(\d+)(?:-[^/?#]+)?\.\w+", re.I
+        ),
+    ),
+)
+
+
+def stable_id(url: str) -> str | None:
+    """A site's own id for the video behind `url` (e.g. "hanime1:102264"), None
+    for a link with no such id."""
+
+    for site, pattern in _SITE_ID_PATTERNS:
+        match = pattern.match(url.strip())
+        if match:
+            return f"{site}:{match.group(1)}"
+
+    return None
+
+
 def cache_key(url: str) -> str:
-    return hashlib.sha256(url.encode("utf-8")).hexdigest()[:32]
+    identity = stable_id(url) or url
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32]
+
+
+def _adopt_legacy_entry(root: Path, url: str) -> None:
+    """Entries saved before ids were used sit under a hash of the link they were
+    saved under, tokens and all: move the one of this video to its id's place."""
+
+    identity = stable_id(url)
+    if identity is None:
+        return
+
+    entry_dir = root / cache_key(url)
+    if (entry_dir / META_FILENAME).exists():
+        return
+
+    try:
+        candidates = [e for e in os.scandir(root) if e.is_dir(follow_symlinks=False)]
+    except OSError:
+        return
+
+    for candidate in candidates:
+        path = Path(candidate.path)
+        if path == entry_dir:
+            continue
+
+        try:
+            meta = json.loads((path / META_FILENAME).read_text(encoding="utf-8"))
+            saved_url = meta.get("url")
+        except (OSError, ValueError, AttributeError):
+            continue
+
+        if not isinstance(saved_url, str) or stable_id(saved_url) != identity:
+            continue
+
+        with _lock:
+            if candidate.name in _in_progress or entry_dir.name in _in_progress:
+                continue
+
+        # an empty folder in the way (a download that never finished)
+        shutil.rmtree(entry_dir, ignore_errors=True)
+
+        with contextlib.suppress(OSError):
+            path.replace(entry_dir)
+            return
 
 
 def lookup(url: str) -> CachedStream | None:
@@ -231,6 +306,8 @@ def _lookup_in(
     key = cache_key(url)
     entry_dir = root / key
     meta_path = entry_dir / META_FILENAME
+
+    _adopt_legacy_entry(root, url)
 
     try:
         meta_stat = meta_path.stat()
@@ -378,6 +455,8 @@ def enqueue_download(
     root = stream_cache_dir()
     key = cache_key(url)
     max_days = retention_days()
+
+    _adopt_legacy_entry(root, url)
 
     meta_path = root / key / META_FILENAME
     try:
@@ -675,6 +754,7 @@ def _download_worker(
         now = time.time()
         meta = {
             "version": META_VERSION,
+            "video_id": stable_id(url),
             "url": url,
             "title": title,
             "video_file": video_filename,

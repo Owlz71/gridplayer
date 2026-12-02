@@ -12,7 +12,7 @@ this manager restores full native window ergonomics via Qt 6's
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QEvent, QPoint, Qt
+from PyQt6.QtCore import QEvent, QPoint, Qt, QTimer
 from PyQt6.QtGui import QCursor, QWindow
 from PyQt6.QtWidgets import QAbstractButton, QApplication
 
@@ -20,6 +20,7 @@ from gridplayer.player.managers.base import ManagerBase
 from gridplayer.utils.qt import is_modal_open
 from gridplayer.widgets.video_overlay_buttons import OverlayButton
 from gridplayer.widgets.video_overlay_elements import OverlayBar
+from gridplayer.widgets.window_controls import WindowControlsOverlay
 
 # Outer grab zone around a frameless window for native resizing (in logical px)
 EDGE_RESIZE_MARGIN = 6
@@ -30,6 +31,13 @@ TOP_DRAG_HEIGHT = 34
 
 # Minimum pointer movement before a top-strip press starts a window move
 MOVE_DRAG_THRESHOLD = 4
+
+# Top-right very-edge corner trigger zone so hovering a video's close button
+# (~10..33px inset) never triggers the window controls by accident.
+TOP_RIGHT_EDGE_THICKNESS = 8
+TOP_RIGHT_EDGE_WIDTH = 114
+TOP_RIGHT_EDGE_HEIGHT = 38
+CONTROLS_HIDE_DELAY_MS = 140
 
 
 def edges_at(window, global_pos: QPoint) -> Qt.Edge:
@@ -100,6 +108,12 @@ class WindowFrameManager(ManagerBase):
 
         self._cursor_shape: Qt.CursorShape | None = None
         self._drag_origin: QPoint | None = None
+        self._controls: WindowControlsOverlay | None = None
+
+        self._controls_hide_timer = QTimer(self)
+        self._controls_hide_timer.setSingleShot(True)
+        self._controls_hide_timer.setInterval(CONTROLS_HIDE_DELAY_MS)
+        self._controls_hide_timer.timeout.connect(self._maybe_conceal_controls)
 
     @property
     def event_map(self):
@@ -107,7 +121,7 @@ class WindowFrameManager(ManagerBase):
             QEvent.Type.MouseMove: self.mouse_move,
             QEvent.Type.MouseButtonPress: self.mouse_press,
             QEvent.Type.MouseButtonRelease: self.mouse_release,
-            QEvent.Type.Leave: self._clear_cursor,
+            QEvent.Type.Leave: self._on_leave,
             QEvent.Type.WindowDeactivate: self._reset,
         }
 
@@ -115,8 +129,36 @@ class WindowFrameManager(ManagerBase):
         if isinstance(event_object, QWindow):
             return False
 
-        if not self._is_frameless_window():
-            self._reset()
+        window = self.parent()
+        if event_object is window:
+            etype = event.type()
+            if etype in (QEvent.Type.Move, QEvent.Type.Resize):
+                self._reposition_controls()
+            elif etype == QEvent.Type.WindowStateChange:
+                self._sync_controls_state()
+                if window.isMinimized():
+                    self._conceal_controls(immediate=True)
+            elif etype == QEvent.Type.Hide:
+                self._conceal_controls(immediate=True)
+
+        if self._controls is not None and event_object is self._controls:
+            if event.type() == QEvent.Type.MouseMove:
+                self._controls_hide_timer.stop()
+                self._clear_cursor()
+            return False
+
+        is_frameless = self._is_frameless_window()
+        if not is_frameless:
+            self._clear_cursor()
+            self._drag_origin = None
+            if (
+                event.type() == QEvent.Type.MouseMove
+                and self._should_offer_controls()
+                and not self.is_elsewhere(event_object)
+            ):
+                self._update_controls_hover(QCursor.pos())
+            elif not self._should_offer_controls():
+                self._conceal_controls(immediate=True)
             return False
 
         if self._drag_origin is None and self.is_elsewhere(event_object):
@@ -125,11 +167,139 @@ class WindowFrameManager(ManagerBase):
 
         return super().eventFilter(event_object, event)
 
+    def cleanup(self) -> None:
+        self._reset()
+        if self._controls is not None:
+            self._controls.conceal(immediate=True)
+            self._controls.deleteLater()
+            self._controls = None
+
     def _is_frameless_window(self) -> bool:
         window = self.parent()
         if window is None or not window.isVisible():
             return False
         return bool(window.windowFlags() & Qt.WindowType.FramelessWindowHint)
+
+    def _should_offer_controls(self) -> bool:
+        window = self.parent()
+        if window is None or not window.isVisible() or window.isMinimized():
+            return False
+        if is_modal_open() or getattr(self._ctx, "is_drag_ui", False):
+            return False
+        return self._is_frameless_window() or window.isFullScreen()
+
+    def _ensure_controls(self) -> WindowControlsOverlay:
+        if self._controls is None:
+            controls = WindowControlsOverlay(self.parent())
+            controls.minimize_clicked.connect(self._on_minimize)
+            controls.maximize_clicked.connect(self._on_toggle_maximize)
+            controls.close_clicked.connect(self._on_close)
+            controls.pointer_entered.connect(self._on_controls_entered)
+            controls.pointer_left.connect(self._on_controls_left)
+            self._controls = controls
+        return self._controls
+
+    def _is_top_right_hotspot(self, global_pos: QPoint) -> bool:
+        window = self.parent()
+        if window is None:
+            return False
+        local = window.mapFromGlobal(global_pos)
+        if local.x() < 0 or local.y() < 0:
+            return False
+        width = window.width()
+        height = window.height()
+        if local.x() >= width or local.y() >= height:
+            return False
+        in_top_rim = (
+            local.y() <= TOP_RIGHT_EDGE_THICKNESS
+            and local.x() >= width - TOP_RIGHT_EDGE_WIDTH
+        )
+        in_right_rim = (
+            local.x() >= width - TOP_RIGHT_EDGE_THICKNESS
+            and local.y() <= TOP_RIGHT_EDGE_HEIGHT
+        )
+        return in_top_rim or in_right_rim
+
+    def _is_over_controls(self, global_pos: QPoint) -> bool:
+        return self._controls is not None and self._controls.contains_global(global_pos)
+
+    def _update_controls_hover(self, global_pos: QPoint) -> None:
+        if not self._should_offer_controls() or self._drag_origin is not None:
+            self._conceal_controls(immediate=True)
+            return
+
+        if self._is_top_right_hotspot(global_pos) or self._is_over_controls(global_pos):
+            self._controls_hide_timer.stop()
+            controls = self._ensure_controls()
+            self._sync_controls_state()
+            controls.reveal()
+        elif self._controls is not None and self._controls.isVisible():
+            if not self._controls_hide_timer.isActive():
+                self._controls_hide_timer.start()
+
+    def _on_controls_entered(self) -> None:
+        self._controls_hide_timer.stop()
+        self._clear_cursor()
+
+    def _on_controls_left(self) -> None:
+        if self._controls is not None and self._controls.isVisible():
+            self._controls_hide_timer.start()
+
+    def _maybe_conceal_controls(self) -> None:
+        pos = QCursor.pos()
+        if self._should_offer_controls() and (
+            self._is_top_right_hotspot(pos) or self._is_over_controls(pos)
+        ):
+            return
+        self._conceal_controls()
+
+    def _conceal_controls(self, *, immediate: bool = False) -> None:
+        self._controls_hide_timer.stop()
+        if self._controls is not None:
+            self._controls.conceal(immediate=immediate)
+
+    def _reposition_controls(self) -> None:
+        if self._controls is not None and self._controls.isVisible():
+            self._controls.reposition()
+
+    def _sync_controls_state(self) -> None:
+        window = self.parent()
+        if self._controls is None or window is None:
+            return
+        self._controls.set_maximized_state(
+            window.isMaximized() or window.isFullScreen()
+        )
+        if self._controls.isVisible():
+            self._controls.reposition()
+
+    def _on_minimize(self) -> None:
+        window = self.parent()
+        if window is None:
+            return
+        self._conceal_controls(immediate=True)
+        window.showMinimized()
+
+    def _on_toggle_maximize(self) -> None:
+        window = self.parent()
+        if window is None:
+            return
+        if window.isFullScreen() or window.isMaximized():
+            window.showNormal()
+        else:
+            window.showMaximized()
+        self._sync_controls_state()
+
+    def _on_close(self) -> None:
+        window = self.parent()
+        if window is None:
+            return
+        self._conceal_controls(immediate=True)
+        window.close()
+
+    def _on_leave(self, _event=None) -> None:
+        self._clear_cursor()
+        if self._controls is not None and self._controls.isVisible():
+            self._controls_hide_timer.start()
 
     def _can_resize(self) -> bool:
         window = self.parent()
@@ -144,6 +314,9 @@ class WindowFrameManager(ManagerBase):
         return not window.isFullScreen() and not is_modal_open()
 
     def _is_interactive_control_at(self, global_pos: QPoint) -> bool:
+        if self._is_over_controls(global_pos):
+            return True
+
         widget = QApplication.widgetAt(global_pos)
         while widget is not None and widget is not self.parent():
             if isinstance(widget, (OverlayButton, OverlayBar, QAbstractButton)):
@@ -185,12 +358,16 @@ class WindowFrameManager(ManagerBase):
     def _reset(self, _event=None):
         self._drag_origin = None
         self._clear_cursor()
+        self._conceal_controls(immediate=True)
 
     def mouse_press(self, event):
         if event.button() != Qt.MouseButton.LeftButton or not self._can_move():
             return False
 
         global_pos = QCursor.pos()
+        if self._is_over_controls(global_pos):
+            return False
+
         window = self.parent()
         handle = window.windowHandle()
 
@@ -232,14 +409,21 @@ class WindowFrameManager(ManagerBase):
             ).manhattanLength() >= MOVE_DRAG_THRESHOLD:
                 self._drag_origin = None
                 self._clear_cursor()
+                self._conceal_controls(immediate=True)
                 handle = window.windowHandle()
                 if handle is not None and handle.startSystemMove():
                     return True
             return False
 
-        if event.buttons() == Qt.MouseButton.NoButton and self._can_resize():
-            edges = edges_at(window, global_pos)
-            self._set_cursor(cursor_for_edges(edges))
+        if event.buttons() == Qt.MouseButton.NoButton:
+            self._update_controls_hover(global_pos)
+            if self._is_over_controls(global_pos):
+                self._clear_cursor()
+            elif self._can_resize():
+                edges = edges_at(window, global_pos)
+                self._set_cursor(cursor_for_edges(edges))
+            else:
+                self._clear_cursor()
         else:
             self._clear_cursor()
 

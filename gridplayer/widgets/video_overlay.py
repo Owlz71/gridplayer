@@ -2,18 +2,21 @@ import sys
 from enum import Enum, auto
 
 from PyQt6.QtCore import (
+    QEasingCurve,
     QEvent,
     QPoint,
     QRect,
     QSize,
     Qt,
     QTimer,
+    QVariantAnimation,
     pyqtSignal,
     pyqtSlot,
 )
-from PyQt6.QtGui import QGuiApplication, QPainter, QPalette, QRegion
+from PyQt6.QtGui import QCursor, QGuiApplication, QPainter, QPalette, QRegion
 from PyQt6.QtWidgets import (
     QApplication,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLayout,
     QStackedLayout,
@@ -28,6 +31,7 @@ from gridplayer.utils.compositor_linux import (
     should_make_overlay_opaque,
 )
 from gridplayer.utils.drop_zone import DropIndicator
+from gridplayer.utils.misc import is_url
 from gridplayer.utils.qt import MILLISECONDS, qt_connect, translate
 from gridplayer.utils.time_txt import get_time_txt
 from gridplayer.widgets.video_overlay_buttons import (
@@ -173,7 +177,10 @@ class OverlayBlock(QWidget):
         self._is_on_chrome = False
         self._last_position = (0, 0)
         self._volume_button_wanted = True
+        self._is_volume_hovered = False
         self._download_state = "hidden"
+        self._fade_alpha = 1.0
+        self._fade_effects: list[QGraphicsOpacityEffect] = []
         self._cell_size_wanted = False
         self._cell_size_picker_wanted = False
         self._tile_buttons_wanted = False
@@ -190,6 +197,17 @@ class OverlayBlock(QWidget):
         self._has_error_details = False
         self._can_go_next = False
         self._is_going_back = False
+
+        self._volume_hover_timer = QTimer(self)
+        self._volume_hover_timer.setSingleShot(True)
+        self._volume_hover_timer.setInterval(140)
+        self._volume_hover_timer.timeout.connect(self._check_volume_hover_leave)
+
+        self._fade_anim = QVariantAnimation(self)
+        self._fade_anim.setDuration(220)
+        self._fade_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._fade_anim.valueChanged.connect(self._on_fade_value)
+        self._fade_anim.finished.connect(self._on_fade_finished)
 
         self.ui_setup()
 
@@ -214,6 +232,7 @@ class OverlayBlock(QWidget):
         self.floating_progress.hide()
 
         self._set_wanted(
+            (self.label_text, False),
             (self.label_info, False),
             (self.list_place_button, False),
             *((button, False) for button in self._cell_size_buttons()),
@@ -450,6 +469,8 @@ class OverlayBlock(QWidget):
 
             if painter is None:
                 painter = QPainter(self)
+                if self._fade_alpha < 1.0:
+                    painter.setOpacity(self._fade_alpha)
 
             pixmap, at = shadow
             painter.drawPixmap(origin + at, pixmap)
@@ -489,6 +510,18 @@ class OverlayBlock(QWidget):
 
     def eventFilter(self, event_object, event) -> bool:
         self._track_shadow(event_object, event)
+
+        if event_object in (self.volume_button, self.volume_bar):
+            etype = event.type()
+            if etype in (
+                QEvent.Type.Enter,
+                QEvent.Type.MouseMove,
+                QEvent.Type.MouseButtonPress,
+            ):
+                self._volume_hover_timer.stop()
+                self._set_volume_hovered(True)
+            elif etype in (QEvent.Type.Leave, QEvent.Type.MouseButtonRelease):
+                self._volume_hover_timer.start()
 
         return super().eventFilter(event_object, event)
 
@@ -538,6 +571,8 @@ class OverlayBlock(QWidget):
     @pyqtSlot(str)
     def set_label(self, label):
         self.label_text.label = label
+        text = (label or "").strip()
+        self._set_wanted((self.label_text, bool(text) and not is_url(text)))
 
     @pyqtSlot(str)
     def set_list_place(self, place_txt):
@@ -577,7 +612,9 @@ class OverlayBlock(QWidget):
         self.cell_smaller_button.is_available = can_shrink
 
     def has_tile_buttons(self) -> bool:
-        return self._tile_buttons_wanted and self.lock_tile_button.isVisibleTo(self)
+        return self._tile_buttons_wanted and any(
+            button.isVisibleTo(self) for button in self._tile_buttons()
+        )
 
     def set_tile_states(self, can_fill: bool, can_fit: bool, is_locked: bool):
         """Whether the tile has room around it to fill; whether it can be
@@ -635,7 +672,7 @@ class OverlayBlock(QWidget):
                 (button, self._tile_buttons_wanted and self._fill_buttons_wanted)
                 for button in self._fill_buttons()
             ),
-            (self.lock_tile_button, self._tile_buttons_wanted),
+            (self.lock_tile_button, False),
         )
 
         for button in self._cell_size_buttons():
@@ -835,12 +872,115 @@ class OverlayBlock(QWidget):
         is_wanted = self._mode is OverlayMode.VIDEO and self._volume_button_wanted
         self._set_wanted(
             (self.volume_button, is_wanted),
-            (self.volume_bar, is_wanted and not self.volume_button.is_off),
+            (
+                self.volume_bar,
+                is_wanted and not self.volume_button.is_off and self._is_volume_hovered,
+            ),
             (
                 self.download_button,
                 self._mode is OverlayMode.VIDEO and self._download_state != "hidden",
             ),
         )
+
+    def _set_volume_hovered(self, is_hovered: bool) -> None:
+        if self._is_volume_hovered == is_hovered:
+            return
+        self._is_volume_hovered = is_hovered
+        self._sync_volume_chrome()
+
+    def _check_volume_hover_leave(self) -> None:
+        if not self._is_volume_hovered:
+            return
+        if self._is_cursor_in_volume_zone():
+            return
+        self._set_volume_hovered(False)
+
+    def _is_cursor_in_volume_zone(self) -> bool:
+        if (
+            QApplication.mouseButtons() & Qt.MouseButton.LeftButton
+            and self.volume_bar.underMouse()
+        ):
+            return True
+
+        pos = self.mapFromGlobal(QCursor.pos())
+        zone = QRect()
+        for widget in (self.volume_button, self.volume_bar):
+            if widget.isHidden():
+                continue
+            origin = widget.mapTo(self, QPoint(0, 0))
+            zone = zone.united(QRect(origin, widget.size()))
+
+        if zone.isNull():
+            return False
+
+        return zone.adjusted(-4, -4, 4, 4).contains(pos)
+
+    def show(self):
+        self._cancel_fade()
+        super().show()
+
+    def hide(self):
+        self._cancel_fade()
+        self._volume_hover_timer.stop()
+        if self._is_volume_hovered:
+            self._is_volume_hovered = False
+            self._sync_volume_chrome()
+        super().hide()
+
+    def fade_out(self) -> None:
+        """Smoothly fade the overlay out instead of snapping it invisible."""
+
+        if not self.isVisible():
+            return
+
+        if getattr(self, "is_opaque", False):
+            self.hide()
+            return
+
+        if self._fade_anim.state() == QVariantAnimation.State.Running:
+            return
+
+        self._fade_anim.setStartValue(self._fade_alpha)
+        self._fade_anim.setEndValue(0.0)
+        self._fade_anim.start()
+
+    def _cancel_fade(self) -> None:
+        if self._fade_anim.state() == QVariantAnimation.State.Running:
+            self._fade_anim.stop()
+        if self._fade_effects or self._fade_alpha != 1.0:
+            self._clear_fade_effects()
+            self._fade_alpha = 1.0
+            self.update()
+
+    def _ensure_fade_effects(self) -> None:
+        if self._fade_effects:
+            return
+        for target in (self.control_widget, self.border_widget):
+            effect = QGraphicsOpacityEffect(target)
+            effect.setOpacity(self._fade_alpha)
+            target.setGraphicsEffect(effect)
+            self._fade_effects.append(effect)
+
+    def _clear_fade_effects(self) -> None:
+        if not self._fade_effects:
+            return
+        for target in (self.control_widget, self.border_widget):
+            target.setGraphicsEffect(None)
+        self._fade_effects.clear()
+
+    def _on_fade_value(self, value) -> None:
+        self._fade_alpha = max(0.0, min(1.0, float(value)))
+        if self._fade_alpha < 1.0:
+            self._ensure_fade_effects()
+            for effect in self._fade_effects:
+                effect.setOpacity(self._fade_alpha)
+        else:
+            self._clear_fade_effects()
+        self.update()
+
+    def _on_fade_finished(self) -> None:
+        if self._fade_alpha <= 0.01:
+            self.hide()
 
     def _set_wanted(self, *wanted: tuple[QWidget, bool]):
         self._wanted.update(wanted)

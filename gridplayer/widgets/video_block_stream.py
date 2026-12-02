@@ -504,6 +504,18 @@ class StreamControl(VideoBlockPart):
             languages=self._languages_asked(),
         )
 
+        # Even if the page link was unrecognized or redirected, check if the
+        # resolved media URL carries a known stable video id already cached.
+        if (
+            not self._block.is_live
+            and isinstance(stream.url, str)
+            and stream_cache.stable_id(stream.url)
+        ):
+            cached = stream_cache.lookup(stream.url)
+            if cached is not None:
+                self._block._open_cached(cached)
+                return
+
         stream_audio = None
 
         if stream.protocol == "direct":
@@ -518,6 +530,11 @@ class StreamControl(VideoBlockPart):
 
         self._cached_url = None
         source_url = self._block.played_uri
+        # a site's page link, where it names the video for good: the media
+        # link behind it carries a token that is new on every visit
+        page_url = str(getattr(self._block.video_params, "uri", "") or "")
+        if is_http_url(page_url) and stream_cache.stable_id(page_url):
+            source_url = page_url
         if (
             not self._block.is_live
             and isinstance(source_url, str)

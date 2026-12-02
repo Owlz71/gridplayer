@@ -208,7 +208,7 @@ _default_settings = {
     "playlist/unsaved_changes": UnsavedChangesMode.ASK,
     "playlist/shuffle_on_load": False,
     "playlist/drop_action_internal": DropAction.INSERT,
-    "playlist/drop_action_external": DropAction.INSERT,
+    "playlist/drop_action_external": DropAction.REPLACE,
     "playlist/add_mode": AddMode.CELL_EACH,
     "playlist/warn_many_cells": True,
     "playlist/list_view": ListView.TITLES,
@@ -231,7 +231,7 @@ _default_settings = {
     # once pressed to move it
     "playlist/show_grid_lines": True,
     "playlist/overlay_hide_on_timeout": True,
-    "playlist/overlay_timeout": 3,
+    "playlist/overlay_timeout": 2,
     "playlist/overlay_on_keys": True,
     "video_defaults/cell_view_mode": VideoCellViewMode.FILL,
     "video_defaults/aspect_ratio": "",

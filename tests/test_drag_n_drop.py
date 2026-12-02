@@ -314,9 +314,33 @@ def test_is_replace_reads_os_keyboard_state(mocker):
     assert manager._is_replace(True) is True
 
 
-def test_is_replace_uses_dnd_move_action_as_shift(mocker):
+def test_is_replace_uses_dnd_move_action_as_shift(mocker, monkeypatch):
     manager, _parent = _make_manager()
     _patch_drop_settings(mocker)
+    monkeypatch.setattr("gridplayer.utils.drag_n_drop.env.IS_LINUX", True)
+    mocker.patch.object(
+        QApplication,
+        "queryKeyboardModifiers",
+        return_value=Qt.KeyboardModifier.NoModifier,
+    )
+    event = SimpleNamespace(
+        modifiers=lambda: Qt.KeyboardModifier.NoModifier,
+        proposedAction=lambda: Qt.DropAction.MoveAction,
+        possibleActions=lambda: Qt.DropAction.CopyAction | Qt.DropAction.MoveAction,
+        mimeData=lambda: SimpleNamespace(
+            hasFormat=lambda fmt: fmt == "text/uri-list",
+            hasUrls=lambda: True,
+        ),
+    )
+    assert manager._is_replace(False, event) is True
+
+
+def test_windows_move_action_does_not_invert_default_replace(mocker, monkeypatch):
+    from gridplayer.params.static import DropAction
+
+    manager, _parent = _make_manager()
+    _patch_drop_settings(mocker, external=DropAction.REPLACE)
+    monkeypatch.setattr("gridplayer.utils.drag_n_drop.env.IS_LINUX", False)
     mocker.patch.object(
         QApplication,
         "queryKeyboardModifiers",
