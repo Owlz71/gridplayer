@@ -869,6 +869,14 @@ OWN_WINDOWS_START_IN_TURN = env.IS_WINDOWS
 # MpvRenderService.add_own_window
 OWN_WINDOW_GONE_WAIT_MS = 3000
 
+# Automatic overload protection when 5+ videos saturate the GPU decoder/renderer
+OVERLOAD_MIN_VIDEOS = 5
+OVERLOAD_CHECK_MS = 2000
+OVERLOAD_DROP_RATE_PER_S = 6.0
+OVERLOAD_FPS_RATIO = 0.6
+OVERLOAD_STREAK_TO_ENABLE = 2
+OVERLOAD_GPU_COOLDOWN_S = 30.0
+
 
 class MpvRenderService(QObject):
     """The render thread and when frames go up to the window: one per app.
@@ -879,6 +887,8 @@ class MpvRenderService(QObject):
     libmpv's software renderer as that video is. A driver change always reloads,
     which cleans up first, so it's never wanted for both.
     """
+
+    _overload_sample = pyqtSignal(object, int, float, float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -920,6 +930,17 @@ class MpvRenderService(QObject):
         self._start_turn.timeout.connect(self._start_next)
         # how long the starts due have waited for one closed to go
         self._gone_wait = QElapsedTimer()
+
+        # 5+ video decoder/render overload monitoring
+        self._overload_prev_drops: dict[object, tuple[int, float]] = {}
+        self._overload_streak: dict[object, int] = {}
+        self._gpu_decoder_overloaded_until = 0.0
+        self._overload_sample.connect(
+            self._handle_overload_sample, Qt.ConnectionType.QueuedConnection
+        )
+        self._overload_timer = QTimer(self)
+        self._overload_timer.setInterval(OVERLOAD_CHECK_MS)
+        self._overload_timer.timeout.connect(self._check_overload)
 
     def _join_qt_share_group(self) -> QtShareGroup | None:
         if not env.MPV_GL_OUTPUT:
@@ -973,6 +994,7 @@ class MpvRenderService(QObject):
 
         self._listeners[video] = listener
         self._renderer.add(video)
+        self._sync_grid_video_count()
 
     def add_own_window(self, player) -> None:
         """A player drawing into a window of its own: told of settings, kept
@@ -1011,6 +1033,7 @@ class MpvRenderService(QObject):
         player.output_due.connect(
             self._queue_output, Qt.ConnectionType.QueuedConnection
         )
+        self._sync_grid_video_count()
 
     def _queue_output(self, player) -> None:
         # closed as it came
@@ -1028,6 +1051,7 @@ class MpvRenderService(QObject):
 
         self._own_window_players.discard(player)
         self._starts_due.pop(player, None)
+        self._forget_overload_player(player)
 
         self._players_alive[player] = window
 
@@ -1036,6 +1060,8 @@ class MpvRenderService(QObject):
         if player is self._starting:
             self._end_turn()
             self._start_turn.start(0)
+
+        self._sync_grid_video_count()
 
     def _start_next(self) -> None:
         self._end_turn()
@@ -1149,9 +1175,12 @@ class MpvRenderService(QObject):
 
     def remove(self, video: RenderedVideo) -> None:
         self._listeners.pop(video, None)
+        self._forget_overload_player(video.player)
 
         if self._renderer is not None:
             self._renderer.remove(video)
+
+        self._sync_grid_video_count()
 
     def wake(self) -> None:
         if self._renderer is not None:
@@ -1180,6 +1209,7 @@ class MpvRenderService(QObject):
 
     def cleanup(self) -> None:
         self._listeners.clear()
+        self._reset_overload_monitor()
 
         self._starts_due.clear()
         self._end_turn()
@@ -1223,8 +1253,134 @@ class MpvRenderService(QObject):
             self._present,
         )
 
+    def is_gpu_decoder_overloaded(self) -> bool:
+        """Whether 5+ active videos are currently saturating GPU decoding."""
+        return (
+            len(self._players()) >= OVERLOAD_MIN_VIDEOS
+            and time.monotonic() < self._gpu_decoder_overloaded_until
+        )
+
+    def _sync_grid_video_count(self) -> None:
+        players = self._players()
+        count = len(players)
+        for player in players:
+            if hasattr(player, "set_grid_video_count"):
+                player.set_grid_video_count(count)
+
+        if count >= OVERLOAD_MIN_VIDEOS:
+            if not self._overload_timer.isActive():
+                self._overload_timer.start()
+        else:
+            self._reset_overload_monitor(players)
+
+    def _forget_overload_player(self, player) -> None:
+        self._overload_prev_drops.pop(player, None)
+        self._overload_streak.pop(player, None)
+
+    def _reset_overload_monitor(self, players=None) -> None:
+        self._overload_timer.stop()
+        self._overload_prev_drops.clear()
+        self._overload_streak.clear()
+        self._gpu_decoder_overloaded_until = 0.0
+        for player in players if players is not None else self._players():
+            if hasattr(player, "set_auto_skip_frames"):
+                player.set_auto_skip_frames(False)
+
+    def _check_overload(self) -> None:
+        players = self._players()
+        active = [
+            p
+            for p in players
+            if not getattr(p, "is_paused", False)
+            and getattr(p, "is_on_show", True)
+            and getattr(p, "has_restarted", False)
+        ]
+        if len(active) < OVERLOAD_MIN_VIDEOS:
+            self._overload_prev_drops.clear()
+            self._overload_streak.clear()
+            self._gpu_decoder_overloaded_until = 0.0
+            for player in players:
+                if hasattr(player, "set_auto_skip_frames"):
+                    player.set_auto_skip_frames(False)
+            return
+
+        for player in active:
+            if getattr(player, "is_manual_skip_frames", False):
+                continue
+            if hasattr(player, "sample_overload_metrics"):
+                player.sample_overload_metrics(self._emit_overload_sample)
+
+    def _emit_overload_sample(
+        self, player, drops: int, vf_fps: float, src_fps: float
+    ) -> None:
+        with suppress(RuntimeError):
+            self._overload_sample.emit(player, drops, vf_fps, src_fps)
+
+    def _handle_overload_sample(
+        self, player, drops: int, vf_fps: float, src_fps: float
+    ) -> None:
+        if player not in self._players():
+            return
+
+        now = time.monotonic()
+        prev = self._overload_prev_drops.get(player)
+        self._overload_prev_drops[player] = (drops, now)
+        if prev is None:
+            return
+
+        prev_drops, prev_time = prev
+        dt = now - prev_time
+        if dt < 0.5:
+            return
+
+        delta_drops = max(0, drops - prev_drops)
+        drop_rate = delta_drops / dt
+        is_low_fps = src_fps >= 20.0 and 0.1 < vf_fps < src_fps * OVERLOAD_FPS_RATIO
+        is_dropping = drop_rate >= OVERLOAD_DROP_RATE_PER_S
+
+        if is_dropping or is_low_fps:
+            streak = self._overload_streak.get(player, 0) + 1
+            self._overload_streak[player] = streak
+            if streak >= OVERLOAD_STREAK_TO_ENABLE:
+                if getattr(player, "is_using_hwdec", False):
+                    self._gpu_decoder_overloaded_until = now + OVERLOAD_GPU_COOLDOWN_S
+                if hasattr(player, "set_auto_skip_frames") and not getattr(
+                    player, "is_auto_skip_frames", False
+                ):
+                    self._log.info(
+                        "Sustained low FPS with %d videos (vf=%.1f/%.1f, drops=%.1f/s);"
+                        " enabling automatic nonref frame skipping",
+                        len(self._players()),
+                        vf_fps,
+                        src_fps,
+                        drop_rate,
+                    )
+                    player.set_auto_skip_frames(True)
+        else:
+            self._overload_streak[player] = 0
+
+    def _active_screen(self):
+        parent = self.parent()
+        if parent is not None:
+            owner = parent.parent() if hasattr(parent, "parent") else None
+            for candidate in (parent, owner):
+                if isinstance(candidate, QWidget):
+                    screen = candidate.screen()
+                    if screen is not None:
+                        return screen
+
+        for listener in self._listeners.values():
+            if hasattr(listener, "window"):
+                window = listener.window()
+                if window is not None:
+                    screen = window.screen()
+                    if screen is not None:
+                        return screen
+
+        return QGuiApplication.primaryScreen()
+
     def _frame_interval_ms(self) -> float:
-        return 1000 * paint_interval_s(QGuiApplication.primaryScreen())
+        return 1000 * paint_interval_s(self._active_screen())
 
     def _present(self) -> None:
         # before looking at the frames: one finished after this says so again

@@ -16,8 +16,10 @@ from PyQt6.QtCore import QEvent, QPoint, Qt, QTimer
 from PyQt6.QtGui import QCursor, QWindow
 from PyQt6.QtWidgets import QAbstractButton, QApplication
 
+from gridplayer.params import env
 from gridplayer.player.managers.base import ManagerBase
 from gridplayer.utils.qt import is_modal_open
+from gridplayer.utils.win32_window import is_window_fullscreen
 from gridplayer.widgets.video_overlay_buttons import OverlayButton
 from gridplayer.widgets.video_overlay_elements import OverlayBar
 from gridplayer.widgets.window_controls import WindowControlsOverlay
@@ -35,7 +37,8 @@ MOVE_DRAG_THRESHOLD = 4
 # Top-right very-edge corner trigger zone so hovering a video's close button
 # (~10..33px inset) never triggers the window controls by accident.
 TOP_RIGHT_EDGE_THICKNESS = 8
-TOP_RIGHT_EDGE_WIDTH = 114
+TOP_RIGHT_EDGE_WIDTH = 146
+TOP_RIGHT_EDGE_WIDTH_COMPACT = 114
 TOP_RIGHT_EDGE_HEIGHT = 38
 CONTROLS_HIDE_DELAY_MS = 140
 
@@ -129,9 +132,9 @@ class WindowFrameManager(ManagerBase):
         if isinstance(event_object, QWindow):
             return False
 
+        etype = event.type()
         window = self.parent()
         if event_object is window:
-            etype = event.type()
             if etype in (QEvent.Type.Move, QEvent.Type.Resize):
                 self._reposition_controls()
             elif etype == QEvent.Type.WindowStateChange:
@@ -141,8 +144,11 @@ class WindowFrameManager(ManagerBase):
             elif etype == QEvent.Type.Hide:
                 self._conceal_controls(immediate=True)
 
+        if etype not in self.event_map:
+            return False
+
         if self._controls is not None and event_object is self._controls:
-            if event.type() == QEvent.Type.MouseMove:
+            if etype == QEvent.Type.MouseMove:
                 self._controls_hide_timer.stop()
                 self._clear_cursor()
             return False
@@ -152,7 +158,7 @@ class WindowFrameManager(ManagerBase):
             self._clear_cursor()
             self._drag_origin = None
             if (
-                event.type() == QEvent.Type.MouseMove
+                etype == QEvent.Type.MouseMove
                 and self._should_offer_controls()
                 and not self.is_elsewhere(event_object)
             ):
@@ -186,11 +192,14 @@ class WindowFrameManager(ManagerBase):
             return False
         if is_modal_open() or getattr(self._ctx, "is_drag_ui", False):
             return False
-        return self._is_frameless_window() or window.isFullScreen()
+        return self._is_frameless_window() or is_window_fullscreen(window)
 
     def _ensure_controls(self) -> WindowControlsOverlay:
         if self._controls is None:
-            controls = WindowControlsOverlay(self.parent())
+            controls = WindowControlsOverlay(
+                self.parent(), show_stay_on_top=self._is_stay_on_top_available()
+            )
+            controls.stay_on_top_clicked.connect(self._on_toggle_stay_on_top)
             controls.minimize_clicked.connect(self._on_minimize)
             controls.maximize_clicked.connect(self._on_toggle_maximize)
             controls.close_clicked.connect(self._on_close)
@@ -198,6 +207,24 @@ class WindowFrameManager(ManagerBase):
             controls.pointer_left.connect(self._on_controls_left)
             self._controls = controls
         return self._controls
+
+    def _is_stay_on_top_available(self) -> bool:
+        commands = getattr(self._ctx, "commands", None)
+        if commands is not None and hasattr(commands, "is_stay_on_top_available"):
+            return bool(commands.is_stay_on_top_available())
+        return not env.IS_LINUX
+
+    def _is_stay_on_top(self) -> bool:
+        commands = getattr(self._ctx, "commands", None)
+        if commands is not None and hasattr(commands, "is_stay_on_top"):
+            return bool(commands.is_stay_on_top())
+        return False
+
+    def _on_toggle_stay_on_top(self) -> None:
+        commands = getattr(self._ctx, "commands", None)
+        if commands is not None and hasattr(commands, "stay_on_top"):
+            commands.stay_on_top()
+        self._sync_controls_state()
 
     def _is_top_right_hotspot(self, global_pos: QPoint) -> bool:
         window = self.parent()
@@ -210,9 +237,13 @@ class WindowFrameManager(ManagerBase):
         height = window.height()
         if local.x() >= width or local.y() >= height:
             return False
+        edge_width = (
+            TOP_RIGHT_EDGE_WIDTH
+            if self._is_stay_on_top_available()
+            else TOP_RIGHT_EDGE_WIDTH_COMPACT
+        )
         in_top_rim = (
-            local.y() <= TOP_RIGHT_EDGE_THICKNESS
-            and local.x() >= width - TOP_RIGHT_EDGE_WIDTH
+            local.y() <= TOP_RIGHT_EDGE_THICKNESS and local.x() >= width - edge_width
         )
         in_right_rim = (
             local.x() >= width - TOP_RIGHT_EDGE_THICKNESS
@@ -260,15 +291,16 @@ class WindowFrameManager(ManagerBase):
 
     def _reposition_controls(self) -> None:
         if self._controls is not None and self._controls.isVisible():
-            self._controls.reposition()
+            self._sync_controls_state()
 
     def _sync_controls_state(self) -> None:
         window = self.parent()
         if self._controls is None or window is None:
             return
         self._controls.set_maximized_state(
-            window.isMaximized() or window.isFullScreen()
+            window.isMaximized() or is_window_fullscreen(window)
         )
+        self._controls.set_stay_on_top_state(self._is_stay_on_top())
         if self._controls.isVisible():
             self._controls.reposition()
 
@@ -283,7 +315,13 @@ class WindowFrameManager(ManagerBase):
         window = self.parent()
         if window is None:
             return
-        if window.isFullScreen() or window.isMaximized():
+        if is_window_fullscreen(window):
+            commands = getattr(self._ctx, "commands", None)
+            if commands is not None and hasattr(commands, "fullscreen"):
+                commands.fullscreen()
+            else:
+                window.showNormal()
+        elif window.isMaximized():
             window.showNormal()
         else:
             window.showMaximized()
@@ -304,14 +342,14 @@ class WindowFrameManager(ManagerBase):
     def _can_resize(self) -> bool:
         window = self.parent()
         return (
-            not window.isFullScreen()
+            not is_window_fullscreen(window)
             and not window.isMaximized()
             and not is_modal_open()
         )
 
     def _can_move(self) -> bool:
         window = self.parent()
-        return not window.isFullScreen() and not is_modal_open()
+        return not is_window_fullscreen(window) and not is_modal_open()
 
     def _is_interactive_control_at(self, global_pos: QPoint) -> bool:
         if self._is_over_controls(global_pos):

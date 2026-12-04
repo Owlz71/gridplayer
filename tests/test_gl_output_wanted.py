@@ -48,6 +48,17 @@ def test_on_macos_too(monkeypatch):
     assert is_mpv_gl_output(MpvOutput.GL, VideoDriver.MPV_HW)
 
 
+def test_windows_direct_falls_back_to_gl_when_dxgi_hook_active(monkeypatch):
+    monkeypatch.setattr(env, "IS_WINDOWS", True)
+    monkeypatch.setattr(video_driver, "is_dxgi_hook_active", lambda: True)
+
+    assert is_mpv_gl_output(MpvOutput.WINDOW, VideoDriver.MPV_HW)
+    assert not is_mpv_gl_output(MpvOutput.READBACK, VideoDriver.MPV_HW)
+
+    monkeypatch.setattr(video_driver, "is_dxgi_hook_active", lambda: False)
+    assert not is_mpv_gl_output(MpvOutput.WINDOW, VideoDriver.MPV_HW)
+
+
 def _values(driver):
     return {"player/mpv_output": MpvOutput.GL, "player/video_driver": driver}
 

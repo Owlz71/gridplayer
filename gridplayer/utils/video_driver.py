@@ -153,10 +153,17 @@ def session_video_driver(driver: VideoDriver) -> VideoDriver:
 
 
 def is_mpv_gl_output(output: MpvOutput, picked: VideoDriver) -> bool:
-    """Whether MPV's frames are drawn by GL: picked, with Hardware MPV playing,
-    not VLC standing in for it. Software MPV has no GL."""
+    """Whether MPV's frames are drawn by GL: picked, or Windows Direct falling
+    back when an incompatible DXGI hook (e.g. RTSS) is active, with Hardware
+    MPV playing, not VLC standing in for it. Software MPV has no GL."""
 
-    return output == MpvOutput.GL and session_video_driver(picked) == VideoDriver.MPV_HW
+    if session_video_driver(picked) != VideoDriver.MPV_HW:
+        return False
+
+    if output == MpvOutput.GL:
+        return True
+
+    return output == MpvOutput.WINDOW and env.IS_WINDOWS and is_dxgi_hook_active()
 
 
 def is_dxgi_hook_active() -> bool:
@@ -224,7 +231,7 @@ def is_mpv_window_output(output: MpvOutput) -> bool:
                 _dxgi_hook_warned = True
                 _log.warning(
                     "DXGI overlay hook (e.g. RTSS) detected; falling back from"
-                    " MPV Direct to Copy output to avoid dxgi.dll crashes."
+                    " MPV Direct to Shared GL output to avoid dxgi.dll crashes."
                 )
             return False
         return True

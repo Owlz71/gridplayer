@@ -32,6 +32,9 @@ AUTO_HIGH_SHRUNK_UP_TO = 2.5
 # Once High, it holds this far past either line, so a size going to and fro over
 # one, as a window is dragged, doesn't have mpv build its shaders each time
 AUTO_HIGH_HOLDS = 0.8
+# With 5+ videos open, Auto stays on Fast (bilinear) so 2K/4K grids don't run
+# heavy lanczos/hermite shaders across every cell at once.
+AUTO_HIGH_MAX_VIDEOS = 4
 
 
 def high_options(option_info) -> dict[str, str]:
@@ -56,6 +59,7 @@ def is_high(
     drawn_px: int | None,
     source_px: int | None,
     was_high: bool = False,
+    video_count: int = 1,
 ) -> bool:
     """Pixels drawn on the screen and of the video they're drawn from, None while
     not known, which Auto takes for small."""
@@ -64,6 +68,9 @@ def is_high(
         return True
 
     if quality == MpvPictureQuality.FAST or not drawn_px or not source_px:
+        return False
+
+    if video_count > AUTO_HIGH_MAX_VIDEOS:
         return False
 
     give = AUTO_HIGH_HOLDS if was_high else 1

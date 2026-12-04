@@ -25,6 +25,7 @@ class SettingsManager(ManagerBase):
     reload = pyqtSignal()
     set_screensaver = pyqtSignal(int)
     set_media_keys_background = pyqtSignal(bool)
+    set_global_shortcuts = pyqtSignal(bool)
     set_video_title_in_window = pyqtSignal(bool)
     set_log_level = pyqtSignal(int)
     set_log_level_vlc = pyqtSignal(int)
@@ -61,13 +62,21 @@ class SettingsManager(ManagerBase):
     def cmd_settings(self):
         previous_settings = Settings().get_all()
 
-        dialog = SettingsDialog(self.parent())
-        dialog.exec()
-        # gone at once, not with deleteLater: the theme is applied below, and
-        # it styles over every widget there is, a closed dialog's too
-        sip.delete(dialog)
+        commands = getattr(self._ctx, "commands", None)
+        if commands is not None and hasattr(commands, "suspend_global_hotkeys"):
+            commands.suspend_global_hotkeys()
 
-        self._apply_settings(previous_settings)
+        try:
+            dialog = SettingsDialog(self.parent())
+            dialog.exec()
+            # gone at once, not with deleteLater: the theme is applied below, and
+            # it styles over every widget there is, a closed dialog's too
+            sip.delete(dialog)
+
+            self._apply_settings(previous_settings)
+        finally:
+            if commands is not None and hasattr(commands, "resume_global_hotkeys"):
+                commands.resume_global_hotkeys()
 
         is_restart_needed = self._is_restart_needed(previous_settings)
         is_reload_needed = self._is_reload_needed(previous_settings)
@@ -119,6 +128,7 @@ class SettingsManager(ManagerBase):
             "player/mpv_picture_quality": self.set_mpv_picture_quality,
             "player/inhibit_screensaver": self.set_screensaver,
             "player/media_keys_background": self.set_media_keys_background,
+            "player/global_shortcuts": self.set_global_shortcuts,
             "player/video_title_in_window": self.set_video_title_in_window,
             "player/recent_list_enabled": self.set_recent_list_enabled,
             "player/keymap": self.keymap_changed,

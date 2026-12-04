@@ -78,6 +78,27 @@ HOLD_KEYS = {
     "Hold Alt": Qt.KeyboardModifier.AltModifier,
 }
 
+# Prefix for system-wide global keyboard shortcuts (e.g. "Global:Ctrl+Alt+Space")
+GLOBAL_PREFIX = "Global:"
+
+
+def is_global_shortcut(shortcut: str) -> bool:
+    return bool(shortcut) and str(shortcut).strip().casefold().startswith(
+        GLOBAL_PREFIX.casefold()
+    )
+
+
+def strip_global_prefix(shortcut: str) -> str:
+    text = str(shortcut).strip()
+    if text.casefold().startswith(GLOBAL_PREFIX.casefold()):
+        return text[len(GLOBAL_PREFIX) :].strip()
+    return text
+
+
+def make_global_shortcut(shortcut: str) -> str:
+    inner = strip_global_prefix(shortcut)
+    return f"{GLOBAL_PREFIX}{inner}" if inner else ""
+
 
 class DragProblem(Enum):
     """Why a mouse drag cannot be one to set."""
@@ -302,6 +323,12 @@ def normalize_shortcut(shortcut: str) -> str | None:
     if text in HOLD_KEYS:
         return text
 
+    is_global = is_global_shortcut(text)
+    if is_global:
+        text = strip_global_prefix(text)
+        if not text or text in HOLD_KEYS or MouseButtonSequence.is_mouse_sequence(text):
+            return None
+
     if MouseButtonSequence.is_mouse_sequence(text):
         return str(MouseButtonSequence(text))
 
@@ -312,16 +339,18 @@ def normalize_shortcut(shortcut: str) -> str | None:
         return None
     # PortableText uses "Return" for the main Enter key and "Enter" for numpad.
     # Users expect one "Enter" binding for both.
-    return portable.replace("Return", "Enter")
+    normalized = portable.replace("Return", "Enter")
+    return f"{GLOBAL_PREFIX}{normalized}" if is_global else normalized
 
 
 def qkeysequences_for_shortcut(shortcut: str) -> list[QKeySequence]:
     """Build QKeySequence list for a normalized keyboard shortcut string.
 
     Logical ``Enter`` (with optional modifiers) is expanded to both main-keyboard
-    Return and keypad Enter so either key triggers the action.
+    Return and keypad Enter so either key triggers the action. Global shortcuts
+    are handled via the OS hotkey backend rather than local QAction chords.
     """
-    if MouseButtonSequence.is_mouse_sequence(shortcut):
+    if is_global_shortcut(shortcut) or MouseButtonSequence.is_mouse_sequence(shortcut):
         return []
 
     variants = [shortcut]

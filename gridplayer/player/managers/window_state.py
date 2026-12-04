@@ -66,6 +66,8 @@ class WindowStateManager(ManagerBase):
             Settings().get("player/stay_on_top")
         )
         self._is_frameless = bool(Settings().get("player/frameless_window"))
+        self._is_borderless_fullscreen = False
+        self._pre_fullscreen_geometry: QRect | None = None
         self._last_was_maximized = False
         self._screen_watcher_connected = False
 
@@ -116,14 +118,16 @@ class WindowStateManager(ManagerBase):
             self._quit_watcher = _QuitWatcher(self._set_quitting, parent=self)
             app.installEventFilter(self._quit_watcher)
 
-            # the Dock icon clicked, or the app opened again
+        if env.IS_MACOS or env.IS_WINDOWS:
+            # the Dock icon clicked, or the app opened again / focus changes on Windows
             app.applicationStateChanged.connect(self._on_application_state)
 
     @property
     def event_map(self):
         return {
             QEvent.Type.WindowStateChange: self.changeEvent,
-            QEvent.Type.WindowActivate: self._schedule_win32_topmost,
+            QEvent.Type.WindowActivate: self._on_window_activate,
+            QEvent.Type.WindowDeactivate: self._on_window_deactivate,
             QEvent.Type.Move: self._on_geometry_changed,
             QEvent.Type.Resize: self._on_geometry_changed,
             QEvent.Type.Close: self.closeEvent,
@@ -137,7 +141,7 @@ class WindowStateManager(ManagerBase):
             "close": self.parent().close,
             "quit": self.cmd_quit,
             "fullscreen": self.cmd_fullscreen,
-            "is_fullscreen": self.parent().isFullScreen,
+            "is_fullscreen": self.is_fullscreen,
             "stay_on_top": self.toggle_stay_on_top,
             "is_stay_on_top": self.is_stay_on_top,
             "is_stay_on_top_available": self.is_stay_on_top_available,
@@ -183,6 +187,9 @@ class WindowStateManager(ManagerBase):
         self._apply_win32_topmost()
         self._schedule_win32_topmost()
 
+    def is_fullscreen(self) -> bool:
+        return bool(self._is_borderless_fullscreen or self.parent().isFullScreen())
+
     def is_frameless_window(self) -> bool:
         return self._is_frameless
 
@@ -199,14 +206,27 @@ class WindowStateManager(ManagerBase):
         self._is_frameless = is_frameless
         window = self.parent()
         was_visible = window.isVisible()
-        was_fullscreen = window.isFullScreen()
+        was_fullscreen = self.is_fullscreen()
         was_maximized = window.isMaximized()
-        saved_rect = window.normalGeometry() if was_maximized else window.geometry()
+        saved_rect = (
+            self._pre_fullscreen_geometry
+            if self._is_borderless_fullscreen
+            and self._pre_fullscreen_geometry is not None
+            else (window.normalGeometry() if was_maximized else window.geometry())
+        )
 
+        if self._is_borderless_fullscreen:
+            self._set_borderless_fullscreen_flag(False)
+
+        if env.IS_WINDOWS:
+            window.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, self._stay_on_top)
         window.setWindowFlag(Qt.WindowType.FramelessWindowHint, is_frameless)
         if was_visible:
             if was_fullscreen:
-                window.showFullScreen()
+                if saved_rect is not None:
+                    window.setGeometry(saved_rect)
+                window.show()
+                self._enter_fullscreen()
             elif was_maximized:
                 window.showMaximized()
             else:
@@ -225,7 +245,7 @@ class WindowStateManager(ManagerBase):
             window is None
             or not window.isVisible()
             or window.isMinimized()
-            or window.isFullScreen()
+            or self.is_fullscreen()
             or self._is_in_tray
         ):
             return
@@ -237,7 +257,7 @@ class WindowStateManager(ManagerBase):
             window is None
             or not window.isVisible()
             or window.isMinimized()
-            or window.isFullScreen()
+            or self.is_fullscreen()
             or self._is_in_tray
         ):
             return
@@ -350,16 +370,28 @@ class WindowStateManager(ManagerBase):
         self._screen_watcher_connected = True
 
     def _on_screen_changed(self, _screen=None):
+        if self._is_borderless_fullscreen and env.IS_WINDOWS:
+            from gridplayer.utils.win32_window import (
+                apply_borderless_fullscreen_geometry,
+            )
+
+            apply_borderless_fullscreen_geometry(self.parent())
+        self._apply_win32_corners()
         self._schedule_win32_topmost()
 
-    def _schedule_win32_topmost(self, _event=None):
+    def _on_window_activate(self, _event=None):
+        self._schedule_win32_topmost(delay_ms=0)
+
+    def _on_window_deactivate(self, _event=None):
+        self._schedule_win32_topmost(delay_ms=0)
+
+    def _schedule_win32_topmost(self, _event=None, *, delay_ms: int = 60):
         if not env.IS_WINDOWS:
             return
         window = self.parent()
         if window is None or not window.isVisible():
             return
-        if self._stay_on_top or window.isFullScreen():
-            self._topmost_timer.start()
+        self._topmost_timer.start(delay_ms)
 
     def _apply_win32_topmost(self):
         if not env.IS_WINDOWS:
@@ -367,9 +399,12 @@ class WindowStateManager(ManagerBase):
         window = self.parent()
         if window is None or not window.isVisible() or window.isMinimized():
             return
-        from gridplayer.utils.win32_window import set_window_topmost
+        from gridplayer.utils.win32_window import (
+            set_window_topmost,
+            should_window_be_topmost,
+        )
 
-        set_window_topmost(window, self._stay_on_top or window.isFullScreen())
+        set_window_topmost(window, should_window_be_topmost(window, self._stay_on_top))
 
     def closeEvent(self, event):
         if not self._is_quitting and self._is_close_to_tray() and self.hide_to_tray():
@@ -407,23 +442,71 @@ class WindowStateManager(ManagerBase):
     def _set_quitting(self, *_):
         self._is_quitting = True
 
-    def cmd_fullscreen(self):
-        if self.parent().isFullScreen():
-            if self._ctx.is_maximized_pre_fullscreen:
-                self.parent().showMaximized()
-            else:
-                self.parent().showNormal()
+    def _set_borderless_fullscreen_flag(self, is_fullscreen: bool) -> None:
+        from gridplayer.utils.win32_window import BORDERLESS_FULLSCREEN_PROP
 
-            self._ctx.is_maximized_pre_fullscreen = False
-        else:
-            self._ctx.is_maximized_pre_fullscreen = (
-                self.parent().windowState() == Qt.WindowState.WindowMaximized
+        self._is_borderless_fullscreen = bool(is_fullscreen)
+        self.parent().setProperty(
+            BORDERLESS_FULLSCREEN_PROP, self._is_borderless_fullscreen
+        )
+
+    def _enter_fullscreen(self):
+        window = self.parent()
+        was_maximized = window.windowState() == Qt.WindowState.WindowMaximized
+        self._ctx.is_maximized_pre_fullscreen = was_maximized
+
+        if (
+            env.IS_WINDOWS
+            and self._is_frameless
+            and QGuiApplication.platformName() == "windows"
+        ):
+            from gridplayer.utils.win32_window import (
+                apply_borderless_fullscreen_geometry,
             )
 
-            self.parent().showFullScreen()
+            self._pre_fullscreen_geometry = (
+                window.normalGeometry() if was_maximized else window.geometry()
+            )
+            if was_maximized:
+                window.showNormal()
+            self._set_borderless_fullscreen_flag(True)
+            if not apply_borderless_fullscreen_geometry(window):
+                self._set_borderless_fullscreen_flag(False)
+                window.showFullScreen()
+        else:
+            window.showFullScreen()
 
+        self._apply_win32_corners()
         self._apply_win32_topmost()
         self._schedule_win32_topmost()
+
+    def _exit_fullscreen(self):
+        window = self.parent()
+        if self._is_borderless_fullscreen:
+            self._set_borderless_fullscreen_flag(False)
+            if self._ctx.is_maximized_pre_fullscreen:
+                window.showMaximized()
+            else:
+                if self._pre_fullscreen_geometry is not None:
+                    window.setGeometry(self._pre_fullscreen_geometry)
+                if window.isMaximized() or window.isFullScreen():
+                    window.showNormal()
+            self._pre_fullscreen_geometry = None
+        elif self._ctx.is_maximized_pre_fullscreen:
+            window.showMaximized()
+        else:
+            window.showNormal()
+
+        self._ctx.is_maximized_pre_fullscreen = False
+        self._apply_win32_corners()
+        self._apply_win32_topmost()
+        self._schedule_win32_topmost()
+
+    def cmd_fullscreen(self):
+        if self.is_fullscreen():
+            self._exit_fullscreen()
+        else:
+            self._enter_fullscreen()
 
     def set_pause_minimized(self, is_pause):
         self._ctx.is_pause_minimized = is_pause
@@ -440,7 +523,7 @@ class WindowStateManager(ManagerBase):
         self.set_pause_minimized(value)
 
     def restore_initial_size(self):
-        if not self.parent().isMaximized() and not self.parent().isFullScreen():
+        if not self.parent().isMaximized() and not self.is_fullscreen():
             self.parent().resize(QSize(*PLAYER_INITIAL_SIZE))
 
     def activate_window(self):
@@ -514,6 +597,14 @@ class WindowStateManager(ManagerBase):
 
         window.setWindowState(self._tray_restore_state)
         window.show()
+        if self._is_borderless_fullscreen and env.IS_WINDOWS:
+            from gridplayer.utils.win32_window import (
+                apply_borderless_fullscreen_geometry,
+            )
+
+            apply_borderless_fullscreen_geometry(window)
+            self._apply_win32_corners()
+            self._apply_win32_topmost()
 
         self._show_other_windows()
 
@@ -565,8 +656,15 @@ class WindowStateManager(ManagerBase):
         self.away_changed.emit(is_away)
 
     def _on_application_state(self, state):
-        if state == Qt.ApplicationState.ApplicationActive and self._is_in_tray:
+        if (
+            env.IS_MACOS
+            and state == Qt.ApplicationState.ApplicationActive
+            and self._is_in_tray
+        ):
             self.activate_window()
+        elif env.IS_WINDOWS:
+            delay = 0 if state == Qt.ApplicationState.ApplicationInactive else 20
+            self._schedule_win32_topmost(delay_ms=delay)
 
     def _is_minimize_to_tray(self) -> bool:
         if not Settings().get("player/tray_icon"):
@@ -602,11 +700,11 @@ class WindowStateManager(ManagerBase):
             is_maximized = is_maximized or bool(
                 self._tray_restore_state & Qt.WindowState.WindowMaximized
             )
-            is_fullscreen = bool(
+            is_fullscreen = self._is_borderless_fullscreen or bool(
                 self._tray_restore_state & Qt.WindowState.WindowFullScreen
             )
         else:
-            is_fullscreen = self.parent().isFullScreen()
+            is_fullscreen = self.is_fullscreen()
 
         return WindowState(
             is_maximized=is_maximized,
@@ -634,7 +732,7 @@ class WindowStateManager(ManagerBase):
         if window_state.is_fullscreen:
             if window_state.is_maximized:
                 self._ctx.is_maximized_pre_fullscreen = True
-                self.parent().showFullScreen()
+                self._enter_fullscreen()
 
         elif window_state.is_maximized:
             self.parent().showMaximized()

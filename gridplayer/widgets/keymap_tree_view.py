@@ -55,11 +55,14 @@ from gridplayer.utils.keymap import (
     MouseButtonSequence,
     default_shortcuts,
     drag_problem,
+    is_global_shortcut,
     key_sequence_from_event,
+    make_global_shortcut,
     normalize_shortcut,
     normalize_shortcuts,
     shares_keys,
     sparse_overrides,
+    strip_global_prefix,
 )
 from gridplayer.utils.qt import translate
 from gridplayer.utils.text_search import Query
@@ -266,6 +269,12 @@ class HotkeysWidget(QWidget):
         border: 1px solid #000;
         """
 
+    style_global = """
+        background-color: #2563eb;
+        color: #fff;
+        border: 1px solid #60a5fa;
+        """
+
     def __init__(self, parent=None):
         super().__init__(parent)
 
@@ -310,13 +319,20 @@ class HotkeysWidget(QWidget):
         self.setVisible(bool(keys))
 
     def _apply_styles(self):
-        style = self.style_base
+        base_style = self.style_base
         if self.is_modified:
-            style += self.style_modified
+            base_style += self.style_modified
         if self.is_selected and not self.is_modified:
-            style += self.style_selected
+            base_style += self.style_selected
+
+        global_style = self.style_base + self.style_global
+        if self.is_selected:
+            global_style += self.style_selected
+
         for label in self._labels:
-            label.setStyleSheet(style)
+            label.setStyleSheet(
+                global_style if is_global_shortcut(label.text()) else base_style
+            )
 
     @property
     def is_deleted(self) -> bool:
@@ -968,6 +984,22 @@ class AddKeyboardShortcutDialog(_AddShortcutDialogBase):
 
     def _clear_sequence(self):
         self._key_edit.clear_sequence()
+
+
+class AddGlobalShortcutDialog(AddKeyboardShortcutDialog):
+    def _window_title(self) -> str:
+        return translate("Keymap", "Add global shortcut")
+
+    def _current_sequence(self) -> str:
+        raw = super()._current_sequence()
+        return make_global_shortcut(raw) if raw else ""
+
+    def _note_for(self, seq: str) -> str | None:
+        return translate(
+            "Keymap",
+            "Works even when GridPlayer is not focused. Use a modifier combination"
+            " (such as Ctrl+Alt+Space) to avoid conflicts with other apps.",
+        )
 
 
 class AddMouseShortcutDialog(_AddShortcutDialogBase):
@@ -1825,12 +1857,47 @@ class KeymapEditor(QWidget):
                 translate("Keymap", "Add keyboard shortcut"),
                 lambda: self._add_keyboard(action_id, title, path, shortcuts),
             )
+            if env.IS_WINDOWS:
+                menu.addAction(
+                    translate("Keymap", "Add global shortcut"),
+                    lambda: self._add_global(action_id, title, path, shortcuts),
+                )
             menu.addAction(
                 translate("Keymap", "Add mouse shortcut"),
                 lambda: self._add_mouse(action_id, title, path, shortcuts),
             )
 
         if shortcuts and kind is not GestureKind.HOLD:
+            if env.IS_WINDOWS and kind is None:
+                keyboard_scs = [
+                    sc
+                    for sc in shortcuts
+                    if not MouseButtonSequence.is_mouse_sequence(sc)
+                ]
+                if keyboard_scs:
+                    menu.addSeparator()
+                    for sc in keyboard_scs:
+                        if is_global_shortcut(sc):
+                            target = strip_global_prefix(sc)
+                            menu.addAction(
+                                translate("Keymap", "Make «{key}» local").format(
+                                    key=sc
+                                ),
+                                lambda s=sc, t=target: self._toggle_global(
+                                    action_id, shortcuts, s, t
+                                ),
+                            )
+                        else:
+                            target = make_global_shortcut(sc)
+                            menu.addAction(
+                                translate("Keymap", "Make «{key}» global").format(
+                                    key=sc
+                                ),
+                                lambda s=sc, t=target: self._toggle_global(
+                                    action_id, shortcuts, s, t
+                                ),
+                            )
+
             menu.addSeparator()
             for sc in shortcuts:
                 menu.addAction(
@@ -1871,6 +1938,37 @@ class KeymapEditor(QWidget):
             dialog.result_sequence(),
             dialog.conflicts(),
         )
+
+    def _add_global(
+        self, action_id: str, title: str, path: list[str], existing: list[str]
+    ):
+        dialog = AddGlobalShortcutDialog(
+            action_title=title,
+            path=path,
+            existing_shortcuts=existing,
+            conflict_map=self.tree.build_conflict_map(exclude_action_id=action_id),
+            shared_map=self.tree.build_shared_map(action_id),
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._apply_new_shortcut(
+            action_id,
+            existing,
+            dialog.result_sequence(),
+            dialog.conflicts(),
+        )
+
+    def _toggle_global(
+        self, action_id: str, existing: list[str], old_shortcut: str, new_shortcut: str
+    ):
+        normalized = normalize_shortcut(new_shortcut)
+        if not normalized:
+            return
+        conflict_map = self.tree.build_conflict_map(exclude_action_id=action_id)
+        conflicts = list(conflict_map.get(normalized, []))
+        remaining = [s for s in existing if s != old_shortcut]
+        self._apply_new_shortcut(action_id, remaining, normalized, conflicts)
 
     def _add_mouse(
         self, action_id: str, title: str, path: list[str], existing: list[str]

@@ -230,6 +230,7 @@ PAGES = (
                 "player/start_fullscreen",
                 "player/inhibit_screensaver",
                 "player/media_keys_background",
+                "player/global_shortcuts",
                 "player/video_title_in_window",
             ),
             Section(

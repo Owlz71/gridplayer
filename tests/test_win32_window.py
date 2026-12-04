@@ -186,3 +186,197 @@ def test_set_window_topmost_calls_set_window_pos(mocker, win32_window):
         fake_user32.SetWindowPos.call_args_list[1].args[1]
         is win32_window._HWND_NOTOPMOST
     )
+    assert (
+        fake_user32.SetWindowPos.call_args_list[0].args[6] & win32_window._SWP_NOREDRAW
+    )
+
+
+def test_set_window_topmost_skips_when_already_topmost_without_taskbar(
+    mocker, win32_window
+):
+    fake_user32 = mocker.Mock()
+    fake_user32.GetWindowLongPtrW.return_value = win32_window._WS_EX_TOPMOST
+    fake_user32.GetWindow.return_value = 0
+    mocker.patch.object(win32_window, "_load_user32")
+    mocker.patch.object(win32_window, "_user32", fake_user32)
+    mocker.patch.object(
+        win32_window.QGuiApplication, "platformName", return_value="windows"
+    )
+    widget = QWidget()
+    widget.winId()
+
+    win32_window.set_window_topmost(widget, True)
+
+    fake_user32.SetWindowPos.assert_not_called()
+
+
+def test_set_window_topmost_reasserts_when_secondary_taskbar_above(
+    mocker, win32_window
+):
+    fake_user32 = mocker.Mock()
+    fake_user32.GetWindowLongPtrW.return_value = win32_window._WS_EX_TOPMOST
+    mocker.patch.object(win32_window, "_load_user32")
+    mocker.patch.object(win32_window, "_user32", fake_user32)
+    mocker.patch.object(win32_window, "_is_taskbar_above", return_value=True)
+    mocker.patch.object(
+        win32_window.QGuiApplication, "platformName", return_value="windows"
+    )
+    widget = QWidget()
+    widget.winId()
+
+    win32_window.set_window_topmost(widget, True)
+
+    fake_user32.SetWindowPos.assert_called_once()
+
+
+def test_apply_fullscreen_stability_toggles_ws_border(mocker, win32_window):
+    fake_user32 = mocker.Mock()
+    fake_user32.GetWindowLongPtrW.return_value = 0x86000000
+    mocker.patch.object(win32_window, "_load_user32")
+    mocker.patch.object(win32_window, "_user32", fake_user32)
+    mocker.patch.object(
+        win32_window.QGuiApplication, "platformName", return_value="windows"
+    )
+
+    widget = QWidget()
+    widget.setWindowFlag(Qt.WindowType.FramelessWindowHint)
+    widget.winId()
+    mocker.patch.object(widget, "isFullScreen", return_value=True)
+
+    win32_window.apply_fullscreen_stability(widget)
+
+    expected_style = 0x86000000 | win32_window._WS_BORDER
+    assert fake_user32.SetWindowLongPtrW.call_args.args[2] == expected_style
+    fake_user32.SetWindowPos.assert_called_once()
+
+
+def test_apply_frameless_corners_caches_and_clears_border_in_fullscreen(
+    mocker, win32_window
+):
+    mocker.patch.object(win32_window, "apply_fullscreen_stability")
+    mocker.patch.object(
+        win32_window.QGuiApplication, "platformName", return_value="windows"
+    )
+    widget = QWidget()
+    widget.setWindowFlag(Qt.WindowType.FramelessWindowHint)
+    widget.winId()
+    mocker.patch.object(widget, "isFullScreen", return_value=True)
+
+    win32_window.apply_frameless_corners(widget)
+    first_count = win32_window._dwm_set.call_count
+    win32_window.apply_frameless_corners(widget)
+
+    assert win32_window._dwm_set.call_count == first_count
+    assert _set(win32_window, win32_window._DWMWA_BORDER_COLOR) == [
+        win32_window._DWMWA_COLOR_NONE
+    ]
+
+
+def test_should_window_be_topmost_rules(mocker, win32_window):
+    fake_user32 = mocker.Mock()
+    mocker.patch.object(win32_window, "_load_user32")
+    mocker.patch.object(win32_window, "_user32", fake_user32)
+    mocker.patch.object(
+        win32_window.QGuiApplication, "platformName", return_value="windows"
+    )
+
+    widget = QWidget()
+    widget.winId()
+    is_fs = [False]
+    mocker.patch.object(widget, "isFullScreen", side_effect=lambda: is_fs[0])
+
+    # Always topmost when stay_on_top=True
+    assert win32_window.should_window_be_topmost(widget, True) is True
+
+    # Non-topmost mode: stays above taskbar while our app is the foreground window
+    fake_user32.GetForegroundWindow.return_value = 9999
+    mocker.patch.object(
+        win32_window, "_window_pid", return_value=win32_window.os.getpid()
+    )
+    assert win32_window.should_window_be_topmost(widget, False) is True
+
+    # Non-topmost mode: drops topmost when user switches to another app (windowed)
+    mocker.patch.object(win32_window, "_window_pid", return_value=999999)
+    fake_user32.GetAncestor.return_value = 12345
+    assert win32_window.should_window_be_topmost(widget, False) is False
+
+    # Non-topmost fullscreen on secondary monitor stays above its taskbar
+    # while user works on a different monitor
+    is_fs[0] = True
+    fake_user32.MonitorFromWindow.side_effect = [111, 222]
+    assert win32_window.should_window_be_topmost(widget, False) is True
+
+    # Non-topmost fullscreen yields when foreground is on the SAME monitor
+    fake_user32.MonitorFromWindow.side_effect = [222, 222]
+    assert win32_window.should_window_be_topmost(widget, False) is False
+
+
+def test_set_window_topmost_false_tucks_behind_non_topmost_foreground(
+    mocker, win32_window
+):
+    fake_user32 = mocker.Mock()
+    fake_user32.GetWindowLongPtrW.side_effect = [
+        win32_window._WS_EX_TOPMOST,  # own window currently topmost
+        0,  # foreign foreground window is non-topmost
+    ]
+    fake_user32.GetForegroundWindow.return_value = 424242
+    mocker.patch.object(win32_window, "_load_user32")
+    mocker.patch.object(win32_window, "_user32", fake_user32)
+    mocker.patch.object(win32_window, "_window_pid", return_value=999999)
+    mocker.patch.object(
+        win32_window.QGuiApplication, "platformName", return_value="windows"
+    )
+
+    widget = QWidget()
+    widget.winId()
+
+    win32_window.set_window_topmost(widget, False)
+
+    assert fake_user32.SetWindowPos.call_count == 2
+    assert (
+        fake_user32.SetWindowPos.call_args_list[0].args[1]
+        is win32_window._HWND_NOTOPMOST
+    )
+    assert fake_user32.SetWindowPos.call_args_list[1].args[1].value == 424242
+
+
+def test_calc_borderless_fullscreen_rect_picks_outer_edge(win32_window):
+    # Side-by-side dual monitors: bottom edge is free -> +1px at bottom
+    primary = (0, 0, 1920, 1080)
+    secondary = (1920, 0, 4480, 1440)
+    assert win32_window.calc_borderless_fullscreen_rect(
+        secondary, [primary, secondary]
+    ) == (1920, 0, 2560, 1441)
+
+    # Secondary stacked above primary: bottom touches primary -> +1px at top
+    top_mon = (0, -1080, 1920, 0)
+    assert win32_window.calc_borderless_fullscreen_rect(
+        top_mon, [primary, top_mon]
+    ) == (0, -1081, 1920, 1081)
+
+
+def test_is_taskbar_above_ignores_other_monitor_taskbar(mocker, win32_window):
+    fake_user32 = mocker.Mock()
+    mocker.patch.object(win32_window, "_user32", fake_user32)
+    fake_user32.GetWindow.side_effect = [1001, 0]
+
+    def _class_name(_hwnd, buf, _size):
+        buf.value = "Shell_TrayWnd"
+        return len("Shell_TrayWnd")
+
+    fake_user32.GetClassNameW.side_effect = _class_name
+    # Own window on monitor 2, primary taskbar on monitor 1 -> ignored
+    fake_user32.MonitorFromWindow.side_effect = [222, 111]
+    assert win32_window._is_taskbar_above(win32_window.wintypes.HWND(500)) is False
+
+    # Secondary taskbar on same monitor 2 -> detected
+    fake_user32.GetWindow.side_effect = [1002, 0]
+    fake_user32.MonitorFromWindow.side_effect = [222, 222]
+    assert win32_window._is_taskbar_above(win32_window.wintypes.HWND(500)) is True
+
+
+def test_is_window_fullscreen_tracks_borderless_property(win32_window):
+    widget = QWidget()
+    assert win32_window.is_window_fullscreen(widget) is False
+    widget.setProperty(win32_window.BORDERLESS_FULLSCREEN_PROP, True)
+    assert win32_window.is_window_fullscreen(widget) is True

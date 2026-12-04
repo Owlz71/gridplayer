@@ -228,3 +228,81 @@ def test_top_right_window_controls_reveal_and_actions(monkeypatch):
 
     mgr.cleanup()
     win.close()
+
+
+def test_top_right_window_controls_stay_on_top_toggle(monkeypatch):
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtGui import QMouseEvent
+
+    from gridplayer.player.managers.window_frame import WindowFrameManager
+    from gridplayer.widgets.window_controls import WindowControlsOverlay
+
+    win = QWidget()
+    win.setWindowFlags(Qt.WindowType.FramelessWindowHint)
+    win.setGeometry(100, 100, 500, 360)
+    win.show()
+
+    pinned = [True]
+
+    class FakeCommands:
+        @staticmethod
+        def is_stay_on_top_available():
+            return True
+
+        @staticmethod
+        def is_stay_on_top():
+            return pinned[0]
+
+        @staticmethod
+        def stay_on_top():
+            pinned[0] = not pinned[0]
+
+    ctx = SimpleNamespace(video_blocks=[], is_drag_ui=False, commands=FakeCommands())
+    mgr = WindowFrameManager(context=ctx, parent=win)
+    monkeypatch.setattr(
+        "gridplayer.player.managers.window_frame.is_modal_open", lambda: False
+    )
+
+    top_right = win.mapToGlobal(QPoint(480, 4))
+    monkeypatch.setattr(
+        "gridplayer.player.managers.window_frame.QCursor.pos",
+        lambda: top_right,
+    )
+    move = QMouseEvent(
+        QEvent.Type.MouseMove,
+        QPoint(480, 4).toPointF(),
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    mgr.mouse_move(move)
+
+    controls = mgr._controls
+    assert isinstance(controls, WindowControlsOverlay)
+    assert "stay_on_top" in controls._button_rects
+    assert controls.is_stay_on_top_state is True
+
+    # Clicking the pin button toggles stay-on-top and updates pill state
+    pin_center = controls._button_rects["stay_on_top"].center()
+    press = QMouseEvent(
+        QEvent.Type.MouseButtonPress,
+        pin_center,
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    release = QMouseEvent(
+        QEvent.Type.MouseButtonRelease,
+        pin_center,
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    controls.mousePressEvent(press)
+    controls.mouseReleaseEvent(release)
+
+    assert pinned[0] is False
+    assert controls.is_stay_on_top_state is False
+
+    mgr.cleanup()
+    win.close()

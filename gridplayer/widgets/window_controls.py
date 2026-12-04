@@ -26,7 +26,8 @@ from PyQt6.QtWidgets import QWidget
 from gridplayer.params import env
 from gridplayer.utils.qt import translate
 
-_PILL_WIDTH = 102
+_PILL_WIDTH_3 = 102
+_PILL_WIDTH_4 = 134
 _PILL_HEIGHT = 28
 _PILL_PAD_X = 3
 _PILL_PAD_Y = 3
@@ -38,19 +39,21 @@ _RIGHT_MARGIN = 4
 _FADE_IN_MS = 110
 _FADE_OUT_MS = 140
 
-_BUTTON_ORDER = ("minimize", "maximize", "close")
+_BUTTON_ORDER_3 = ("minimize", "maximize", "close")
+_BUTTON_ORDER_4 = ("stay_on_top", "minimize", "maximize", "close")
 
 
 class WindowControlsOverlay(QWidget):
     """Floating top-right window caption pill, hidden until hovered."""
 
+    stay_on_top_clicked = pyqtSignal()
     minimize_clicked = pyqtSignal()
     maximize_clicked = pyqtSignal()
     close_clicked = pyqtSignal()
     pointer_entered = pyqtSignal()
     pointer_left = pyqtSignal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, show_stay_on_top: bool = True):
         super().__init__(
             parent,
             Qt.WindowType.Tool
@@ -62,30 +65,48 @@ class WindowControlsOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setMouseTracking(True)
-        self.setFixedSize(_PILL_WIDTH, _PILL_HEIGHT)
+
+        self._show_stay_on_top = bool(show_stay_on_top)
+        button_order = _BUTTON_ORDER_4 if self._show_stay_on_top else _BUTTON_ORDER_3
+        pill_width = _PILL_WIDTH_4 if self._show_stay_on_top else _PILL_WIDTH_3
+        self.setFixedSize(pill_width, _PILL_HEIGHT)
 
         self._hovered: str | None = None
         self._pressed: str | None = None
         self._is_maximized = False
+        self._is_stay_on_top = False
         self._is_concealing = False
 
-        self._button_rects = self._compute_button_rects()
+        self._button_rects = self._compute_button_rects(button_order, pill_width)
 
         self._fade = QPropertyAnimation(self, b"windowOpacity", self)
         self._fade.finished.connect(self._on_fade_finished)
 
     @staticmethod
-    def _compute_button_rects() -> dict[str, QRectF]:
-        count = len(_BUTTON_ORDER)
-        inner_w = _PILL_WIDTH - 2 * _PILL_PAD_X - _BTN_GAP * (count - 1)
+    def _compute_button_rects(
+        button_order: tuple[str, ...], pill_width: int
+    ) -> dict[str, QRectF]:
+        count = len(button_order)
+        inner_w = pill_width - 2 * _PILL_PAD_X - _BTN_GAP * (count - 1)
         btn_w = inner_w / count
         btn_h = _PILL_HEIGHT - 2 * _PILL_PAD_Y
         rects: dict[str, QRectF] = {}
         x = float(_PILL_PAD_X)
-        for name in _BUTTON_ORDER:
+        for name in button_order:
             rects[name] = QRectF(x, _PILL_PAD_Y, btn_w, btn_h)
             x += btn_w + _BTN_GAP
         return rects
+
+    @property
+    def is_stay_on_top_state(self) -> bool:
+        return self._is_stay_on_top
+
+    def set_stay_on_top_state(self, is_stay_on_top: bool) -> None:
+        is_stay_on_top = bool(is_stay_on_top)
+        if self._is_stay_on_top == is_stay_on_top:
+            return
+        self._is_stay_on_top = is_stay_on_top
+        self.update()
 
     @property
     def is_maximized_state(self) -> bool:
@@ -169,7 +190,9 @@ class WindowControlsOverlay(QWidget):
         return None
 
     def _update_tooltip(self, name: str | None) -> None:
-        if name == "minimize":
+        if name == "stay_on_top":
+            self.setToolTip(translate("Window Controls", "Stay on Top"))
+        elif name == "minimize":
             self.setToolTip(translate("Window Controls", "Minimize"))
         elif name == "maximize":
             self.setToolTip(
@@ -218,7 +241,9 @@ class WindowControlsOverlay(QWidget):
         self.update()
 
         if target is not None and target == pressed:
-            if target == "minimize":
+            if target == "stay_on_top":
+                self.stay_on_top_clicked.emit()
+            elif target == "minimize":
                 self.minimize_clicked.emit()
             elif target == "maximize":
                 self.maximize_clicked.emit()
@@ -278,17 +303,25 @@ class WindowControlsOverlay(QWidget):
         is_hovered: bool,
         is_pressed: bool,
     ) -> None:
-        if is_hovered or is_pressed:
+        is_pinned = name == "stay_on_top" and self._is_stay_on_top
+        if is_hovered or is_pressed or is_pinned:
             btn_path = QPainterPath()
             r = rect.height() / 2.0
             btn_path.addRoundedRect(rect, r, r)
             if name == "close":
                 color = QColor(220, 52, 66, 240 if is_pressed else 218)
+            elif is_pinned:
+                alpha = 152 if is_pressed else (120 if is_hovered else 84)
+                color = QColor(96, 165, 250, alpha)
             else:
                 color = QColor(255, 255, 255, 62 if is_pressed else 38)
             painter.fillPath(btn_path, color)
 
-        icon_alpha = 250 if (is_hovered or is_pressed) else 208
+        icon_alpha = (
+            250
+            if (is_hovered or is_pressed or is_pinned)
+            else (190 if name == "stay_on_top" else 208)
+        )
         pen = QPen(QColor(246, 248, 252, icon_alpha), 1.5)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
@@ -298,7 +331,9 @@ class WindowControlsOverlay(QWidget):
         cx = rect.center().x()
         cy = rect.center().y()
 
-        if name == "minimize":
+        if name == "stay_on_top":
+            self._paint_pin_icon(painter, cx, cy, is_pinned, icon_alpha)
+        elif name == "minimize":
             painter.drawLine(QPointF(cx - 5.0, cy + 0.5), QPointF(cx + 5.0, cy + 0.5))
         elif name == "maximize":
             if self._is_maximized:
@@ -319,3 +354,30 @@ class WindowControlsOverlay(QWidget):
             d = 4.3
             painter.drawLine(QPointF(cx - d, cy - d), QPointF(cx + d, cy + d))
             painter.drawLine(QPointF(cx + d, cy - d), QPointF(cx - d, cy + d))
+
+    @staticmethod
+    def _paint_pin_icon(
+        painter: QPainter, cx: float, cy: float, is_pinned: bool, alpha: int
+    ) -> None:
+        painter.save()
+        painter.translate(cx, cy)
+        if not is_pinned:
+            # Tilted outline pushpin when unpinned; upright filled pin when pinned
+            painter.rotate(35.0)
+
+        head = QPainterPath()
+        head.moveTo(-2.6, -4.6)
+        head.lineTo(2.6, -4.6)
+        head.lineTo(2.1, -1.6)
+        head.lineTo(3.8, 0.8)
+        head.lineTo(-3.8, 0.8)
+        head.lineTo(-2.1, -1.6)
+        head.closeSubpath()
+
+        if is_pinned:
+            painter.setBrush(QColor(246, 248, 252, alpha))
+        else:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(head)
+        painter.drawLine(QPointF(0.0, 0.8), QPointF(0.0, 5.2))
+        painter.restore()

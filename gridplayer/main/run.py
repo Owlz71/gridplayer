@@ -54,7 +54,11 @@ def run_app():
         GLGridSurface.of(player)
 
     if Settings().get("player/start_fullscreen"):
-        player.showFullScreen()
+        if env.IS_WINDOWS and Settings().get("player/frameless_window"):
+            player.show()
+            player._context.commands.fullscreen()
+        else:
+            player.showFullScreen()
     elif (
         Settings().get("player/start_maximized")
         or player._context.commands.was_last_maximized()

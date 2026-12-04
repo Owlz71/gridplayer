@@ -94,6 +94,16 @@ GENERAL_FIELDS: tuple[SettingField, ...] = (
         label=translate("SettingsDialog", "Control playback with media keys globally"),
     ),
     CheckboxField(
+        settings_key="player/global_shortcuts",
+        label=translate("SettingsDialog", "Enable global shortcuts"),
+        tooltip=translate(
+            "SettingsDialog",
+            "Allow shortcuts marked as Global in Shortcuts to work even when"
+            " GridPlayer is not focused.",
+        ),
+        shown_if=lambda: env.IS_WINDOWS,
+    ),
+    CheckboxField(
         settings_key="player/video_title_in_window",
         label=translate("SettingsDialog", "Show the video's name in the window title"),
         tooltip=translate("SettingsDialog", "When only one video is shown."),

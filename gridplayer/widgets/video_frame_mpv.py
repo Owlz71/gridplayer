@@ -378,6 +378,9 @@ class VideoDriverMpv(VLCVideoDriver):
             subtitle_style=current_subtitle_style(),
             wake_renderer=self._render_service.wake,
             conf=conf_lines() if Settings().get("player/mpv_conf") else None,
+            prefer_cpu_decoder=getattr(
+                self._render_service, "is_gpu_decoder_overloaded", None
+            ),
             **options,
         )
 

@@ -15,6 +15,7 @@ from gridplayer.player.managers.dialogs import DialogsManager
 from gridplayer.player.managers.drag_n_drop import DragNDropManager
 from gridplayer.player.managers.duplicate import DuplicateManager
 from gridplayer.player.managers.free_tiles import FreeTilesManager
+from gridplayer.player.managers.global_hotkeys import GlobalHotkeysManager
 from gridplayer.player.managers.grid import GridManager
 from gridplayer.player.managers.grid_edit import GridEditManager
 from gridplayer.player.managers.grid_lines import GridLinesManager
@@ -94,6 +95,7 @@ class Player(QWidget, ManagersManager):
             "dialogs": DialogsManager,
             "settings": SettingsManager,
             "actions": ActionsManager,
+            "global_hotkeys": GlobalHotkeysManager,
             "menu": MenuManager,
             "media_session": MediaSessionManager,
             "tray": TrayManager,
@@ -153,6 +155,9 @@ class Player(QWidget, ManagersManager):
                 ("playlist.playlist_saved", "refresh"),
                 ("window_state.closing", "cleanup"),
             ],
+            "global_hotkeys": [
+                ("window_state.closing", "cleanup"),
+            ],
             "active_block": [
                 ("video_blocks.videos_removed", "forget_closed"),
                 ("video_blocks.video_count_changed", "update_active_under_mouse"),
@@ -175,6 +180,7 @@ class Player(QWidget, ManagersManager):
                 ("reload", "video_blocks.reload_videos"),
                 ("set_screensaver", "screensaver.refresh"),
                 ("set_media_keys_background", "media_session.set_enabled"),
+                ("set_global_shortcuts", "global_hotkeys.set_enabled"),
                 ("set_video_title_in_window", "playlist.set_video_title_in_window"),
                 ("set_log_level", "log.set_log_level"),
                 ("set_log_level", "video_driver.set_log_level"),
@@ -190,6 +196,7 @@ class Player(QWidget, ManagersManager):
                 ("keymap_changed", "actions.apply_bindings"),
                 # after the keymap's own, which its buttons go by
                 ("keymap_changed", "media_session.refresh"),
+                ("keymap_changed", "global_hotkeys.refresh"),
                 (
                     "set_disable_mouse_click_events",
                     "video_blocks.set_disable_mouse_click_events",

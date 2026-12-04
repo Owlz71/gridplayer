@@ -583,6 +583,7 @@ class MpvPlayer(QObject):
         log_level: int = DISABLED,
         wid: int | None = None,
         conf: list[ConfLine] | None = None,
+        prefer_cpu_decoder=None,
     ):
         super().__init__()
 
@@ -595,7 +596,10 @@ class MpvPlayer(QObject):
         self.media_input = media_input
         self._hwdec = hwdec
         self._skip_frames = skip_frames
+        self._auto_skip_frames = False
+        self._prefer_cpu_decoder = prefer_cpu_decoder
         self._picture_quality = picture_quality
+        self._grid_video_count = 1
         # the scaling options as last sent, and High's, mpv's own: see quality.py
         self._quality_sent = FAST
         self._high_quality = FAST
@@ -898,6 +902,11 @@ class MpvPlayer(QObject):
 
         if env.IS_WINDOWS:
             options["gpu_api"] = "d3d11"
+            # Blt-model swapchain composited by DWM in a single pass instead of
+            # per-cell flip-model MPO planes: avoids secondary-monitor fullscreen
+            # MPO flicker and 5+ cell MPO plane thrashing / VSync stalls.
+            options["d3d11_flip"] = False
+            options["d3d11_sync_interval"] = 0
         else:
             # The window is an X11 one. Left to itself, mpv on a Wayland desktop
             # takes Wayland, which knows nothing of it: a surface of its own,
@@ -1573,7 +1582,71 @@ class MpvPlayer(QObject):
                 self.mpv.set_loglevel(_mpv_log_level(log_level))
 
     def set_skip_frames(self, is_skipping: bool) -> None:
-        self.set_option("vd-lavc-skipframe", _SKIP_FRAMES[is_skipping])
+        was_effective = self._skip_frames or self._auto_skip_frames
+        self._skip_frames = is_skipping
+        if not is_skipping:
+            self._auto_skip_frames = False
+        is_effective = self._skip_frames or self._auto_skip_frames
+        if is_effective != was_effective or not self._auto_skip_frames:
+            self.set_option("vd-lavc-skipframe", _SKIP_FRAMES[is_effective])
+
+    def set_auto_skip_frames(self, is_skipping: bool) -> None:
+        """Automatic overload relief: skips non-reference frames when 5+ videos
+        saturate the decoder, without overriding the user's manual setting."""
+        was_effective = self._skip_frames or self._auto_skip_frames
+        self._auto_skip_frames = bool(is_skipping)
+        is_effective = self._skip_frames or self._auto_skip_frames
+        if is_effective != was_effective:
+            self.set_option("vd-lavc-skipframe", _SKIP_FRAMES[is_effective])
+
+    @property
+    def is_manual_skip_frames(self) -> bool:
+        return self._skip_frames
+
+    @property
+    def is_auto_skip_frames(self) -> bool:
+        return self._auto_skip_frames
+
+    @property
+    def is_using_hwdec(self) -> bool:
+        return bool(self._hwdec_current and self._hwdec_current != "no")
+
+    def sample_overload_metrics(self, on_sample) -> None:
+        """Read drop count and rendered/source FPS asynchronously (no GUI block)."""
+        if (
+            self._is_closing
+            or self.is_paused
+            or not self.is_on_show
+            or not self.has_restarted
+            or self.media_input.is_audio_only
+        ):
+            return
+
+        def _parsed(error, text) -> None:
+            if error is not None or not text or self._is_closing:
+                return
+            parts = str(text).split()
+            if len(parts) < 3:
+                return
+            try:
+                drops = int(float(parts[0]))
+                vf_fps = float(parts[1])
+                src_fps = float(parts[2])
+            except ValueError:
+                return
+            on_sample(self, drops, vf_fps, src_fps)
+
+        self.command(
+            "expand-text",
+            "${=frame-drop-count:0} ${=estimated-vf-fps:0} ${=container-fps:0}",
+            callback=_parsed,
+        )
+
+    def set_grid_video_count(self, count: int) -> None:
+        count = max(1, int(count))
+        if count != self._grid_video_count:
+            self._grid_video_count = count
+            self._apply_quality()
 
     def set_render_size(self, size: tuple[int, int]) -> None:
         if size != self._render_size:
@@ -1618,6 +1691,7 @@ class MpvPlayer(QObject):
                 _pixels(self._shown_size),
                 _pixels(self._shown_source),
                 was_high,
+                video_count=self._grid_video_count,
             )
             options = self._high_quality if self._is_scaling_high else FAST
 
@@ -1877,6 +1951,15 @@ class MpvPlayer(QObject):
 
         track = self._shown_video_track
         if track is None or self.media_input.is_audio_only:
+            return
+
+        if self._prefer_cpu_decoder is not None and self._prefer_cpu_decoder():
+            self._log.info(
+                "GPU video decoder overloaded with multiple videos, decoding on the CPU"
+            )
+            self._hwdec = "no"
+            self._deinterlace_options["hwdec"] = "no"
+            self.mpv.command("set", "hwdec", "no")
             return
 
         self._memory_claim = video_memory_room().take(track.video_dimensions)

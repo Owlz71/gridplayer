@@ -12,6 +12,7 @@ from gridplayer.utils.keymap import (
     WheelNotches,
     default_keymap,
     find_duplicate_shortcuts,
+    is_global_shortcut,
     merge_keymap,
     normalize_key_sequence,
     qkeysequences_for_shortcut,
@@ -196,6 +197,10 @@ class ActionsManager(ManagerBase):
         self.apply_bindings()
 
     @property
+    def bindings(self) -> dict[str, list[str]]:
+        return {k: list(v) for k, v in self._bindings.items()}
+
+    @property
     def event_map(self):
         """Mouse chords on the player window itself (empty grid / chrome).
 
@@ -257,6 +262,7 @@ class ActionsManager(ManagerBase):
 
             shortcuts = self._bindings.get(cmd_name, [])
             keyboard_keys, mouse_keys = split_shortcuts(shortcuts)
+            keyboard_keys = [k for k in keyboard_keys if not is_global_shortcut(k)]
 
             if shares_keys(cmd_name):
                 for mouse_key in mouse_keys:

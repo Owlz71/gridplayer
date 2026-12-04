@@ -528,6 +528,7 @@ def _player(
     wid=None,
     picture_quality=MpvPictureQuality.FAST,
     conf=None,
+    prefer_cpu_decoder=None,
     **video,
 ):
     """`media`: more of the MediaInput."""
@@ -553,6 +554,7 @@ def _player(
         wid=wid,
         picture_quality=picture_quality,
         conf=conf,
+        prefer_cpu_decoder=prefer_cpu_decoder,
     )
 
 
@@ -1177,6 +1179,88 @@ def test_auto_holds_high_a_little_past_the_line():
     assert not player.is_scaling_high
 
 
+def test_auto_quality_drops_to_fast_with_five_or_more_videos():
+    player = _player(picture_quality=MpvPictureQuality.AUTO)
+    _playing_at(player, shown=(1920, 1080))
+    assert player.is_scaling_high
+
+    player.set_grid_video_count(5)
+    assert not player.is_scaling_high
+
+    player.set_grid_video_count(4)
+    assert player.is_scaling_high
+
+
+def test_overload_monitor_enables_auto_skip_and_cpu_spill_for_5_plus_videos(
+    monkeypatch,
+):
+    from gridplayer.mpv_player import renderer as renderer_module
+
+    service = MpvRenderService.__new__(MpvRenderService)
+    service._log = player_module._log
+    service._listeners = {}
+    service._own_window_players = set()
+    service._overload_prev_drops = {}
+    service._overload_streak = {}
+    service._gpu_decoder_overloaded_until = 0.0
+    service._overload_timer = MagicMock()
+
+    players = []
+    for _ in range(5):
+        p = _player(cpu_when_low=True)
+        p._hwdec_current = "nvdec"
+        players.append(p)
+        service._own_window_players.add(p)
+
+    now = [100.0]
+    monkeypatch.setattr(renderer_module.time, "monotonic", lambda: now[0])
+
+    target = players[0]
+    service._handle_overload_sample(target, 0, 15.0, 60.0)
+    assert not target.is_auto_skip_frames
+
+    now[0] += 2.0
+    service._handle_overload_sample(target, 20, 15.0, 60.0)
+    assert not target.is_auto_skip_frames
+
+    now[0] += 2.0
+    service._handle_overload_sample(target, 45, 14.0, 60.0)
+    assert target.is_auto_skip_frames
+    assert ("set", "vd-lavc-skipframe", "nonref") in target.mpv.commands
+    assert service.is_gpu_decoder_overloaded()
+
+    # A 6th video with AUTO CPU decoding spills to CPU while GPU decoder is saturated
+    sixth = _player(
+        cpu_when_low=True, prefer_cpu_decoder=service.is_gpu_decoder_overloaded
+    )
+    sixth._shown_video_track = SimpleNamespace(video_dimensions=(1920, 1080))
+    sixth._pick_decoder()
+    assert sixth._hwdec == "no"
+    assert _decoder_set(sixth) == ["no"]
+
+    # Closing back down below 5 videos resets automatic skip and overload state
+    service._own_window_players.remove(players[-1])
+    service._sync_grid_video_count()
+    assert not target.is_auto_skip_frames
+    assert not service.is_gpu_decoder_overloaded()
+
+
+def test_render_service_paces_by_active_window_screen(mocker):
+    from PyQt6.QtWidgets import QWidget
+
+    fake_screen = mocker.Mock()
+    fake_screen.refreshRate.return_value = 144.0
+    window = QWidget()
+    mocker.patch.object(window, "screen", return_value=fake_screen)
+
+    service = MpvRenderService.__new__(MpvRenderService)
+    service._listeners = {}
+    mocker.patch.object(service, "parent", return_value=window)
+
+    assert service._active_screen() is fake_screen
+    assert service._frame_interval_ms() < 7.0
+
+
 def test_auto_sends_nothing_while_the_level_stays():
     player = _player(picture_quality=MpvPictureQuality.AUTO)
     _playing_at(player)
@@ -1430,6 +1514,8 @@ def test_options_into_its_own_window_on_windows(monkeypatch):
 
     assert options["vo"] == "gpu"
     assert options["gpu_api"] == "d3d11"
+    assert options["d3d11_flip"] is False
+    assert options["d3d11_sync_interval"] == 0
     assert options["wid"] == 1234
     # the overlay over it takes the mouse
     assert options["input_cursor"] is False
