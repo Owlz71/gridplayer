@@ -51,7 +51,7 @@ from functools import partial
 
 from PyQt6.QtCore import QElapsedTimer, QObject, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QGuiApplication, QOffscreenSurface
-from PyQt6.QtWidgets import QWidget
+from PyQt6.QtWidgets import QApplication, QWidget
 
 from gridplayer.mpv_player import abilities
 from gridplayer.mpv_player.gl_context import (
@@ -76,6 +76,19 @@ GL_UNSIGNED_BYTE = 0x1401
 GL_FRAMEBUFFER = 0x8D40
 GL_EXTENSIONS = 0x1F03
 GL_COLOR_ATTACHMENT0 = 0x8CE0
+_GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117
+_GL_SYNC_FLUSH_COMMANDS_BIT = 0x00000001
+_GL_SYNC_TIMEOUT_NS = 50_000_000
+
+# Multi-video pacing thresholds so 20+ grids stay smooth without starving a
+# foreground game on another monitor; enlarged cells always render uncapped.
+_PACING_BG_MIN_VIDEOS = 10
+_PACING_WALL_MIN_VIDEOS = 16
+_PACING_WALL_FOCUSED_INTERVAL_S = 1.0 / 30.0
+_PACING_WALL_BG_INTERVAL_S = 1.0 / 24.0
+_PACING_BG_PRESENT_MIN_VIDEOS = 12
+_PACING_BG_PRESENT_INTERVAL_MS = 1000.0 / 30.0
+_LOW_PRIORITY_MIN_VIDEOS = 10
 
 _c = ctypes
 _GL_FUNCS = {
@@ -121,6 +134,7 @@ _GL_FUNCS = {
 }
 _GL_PROTO = ctypes.WINFUNCTYPE if sys.platform == "win32" else ctypes.CFUNCTYPE
 _FENCE_SYNC_PROTO = _GL_PROTO(_c.c_void_p, _c.c_uint, _c.c_uint)
+_CLIENT_WAIT_SYNC_PROTO = _GL_PROTO(_c.c_uint, _c.c_void_p, _c.c_uint, _c.c_uint64)
 _DELETE_SYNC_PROTO = _GL_PROTO(None, _c.c_void_p)
 
 # mpv's fix, f74adc4, came 113 commits after the v0.41.0 tag: see FrameFences
@@ -408,6 +422,7 @@ class RenderedVideo:
         # frames were taken and not drawn while it was out of sight
         self.is_out_of_date = False
         self.rendered_size = None
+        self.last_drawn_at = 0.0
         self.texture = 0
 
         self._lock = threading.Lock()
@@ -484,6 +499,11 @@ class VideoRenderer(QThread):
         # Set as frames_ready goes out, cleared by the GUI as it comes to look:
         # videos make many more rounds than the screen has refreshes.
         self.is_present_due = False
+        # Updated from GUI thread on application focus transitions
+        self.is_app_focused = True
+        self._round_fence_sync = None
+        self._round_client_wait_sync = None
+        self._round_delete_sync = None
 
         # Qt wants it made on its own thread, for where it comes to Qt's context
         self._qt_surface = None
@@ -557,10 +577,49 @@ class VideoRenderer(QThread):
 
         if self._context_error is None:
             self._pick_formats()
+            self._init_round_sync()
 
             fbo = ctypes.c_uint()
             self._gl.glGenFramebuffers(1, ctypes.byref(fbo))
             self._fbo = fbo.value
+
+    def _init_round_sync(self) -> None:
+        """Prefer GL fence sync over glFinish() so cross-context texture
+        synchronization doesn't stall a foreground game sharing the GPU."""
+        fence = self._context.get_proc_address(b"glFenceSync")
+        wait = self._context.get_proc_address(b"glClientWaitSync")
+        delete = self._context.get_proc_address(b"glDeleteSync")
+        if fence and wait and delete:
+            self._round_fence_sync = _FENCE_SYNC_PROTO(fence)
+            self._round_client_wait_sync = _CLIENT_WAIT_SYNC_PROTO(wait)
+            self._round_delete_sync = _DELETE_SYNC_PROTO(delete)
+
+    def _sync_gl_round(self) -> None:
+        if self._round_fence_sync is not None:
+            sync = self._round_fence_sync(_GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
+            if sync:
+                self._round_client_wait_sync(
+                    sync, _GL_SYNC_FLUSH_COMMANDS_BIT, _GL_SYNC_TIMEOUT_NS
+                )
+                self._round_delete_sync(sync)
+                return
+        self._gl.glFinish()
+
+    def _cell_min_interval_s(self, video: RenderedVideo) -> float:
+        """Per-cell render pacing in dense grids (20+ videos or background
+        gaming). Enlarged cells always render at full uncapped frame rate."""
+        if getattr(video.player, "is_enlarged", False):
+            return 0.0
+        count = len(self._videos)
+        if count >= _PACING_WALL_MIN_VIDEOS:
+            return (
+                _PACING_WALL_FOCUSED_INTERVAL_S
+                if self.is_app_focused
+                else _PACING_WALL_BG_INTERVAL_S
+            )
+        if count >= _PACING_BG_MIN_VIDEOS and not self.is_app_focused:
+            return _PACING_WALL_FOCUSED_INTERVAL_S
+        return 0.0
 
     def _pick_formats(self) -> None:
         """OpenGL ES takes a texture's format as its pixels' in ES 2, and
@@ -691,9 +750,10 @@ class VideoRenderer(QThread):
                 self.failed.emit(video, str(e))
 
         # Drawn by other contexts, a texture has to be finished first, which GL
-        # says takes a finish or a fence: one finish a round does them all.
+        # says takes a finish or a fence: use a lightweight fence sync per round
+        # to avoid draining the whole GPU queue against a foreground game.
         if rendered and self.is_gl_output:
-            self._gl.glFinish()
+            self._sync_gl_round()
 
         for video in rendered:
             video.publish()
@@ -739,7 +799,25 @@ class VideoRenderer(QThread):
         if not (video.has_new_frame or is_resized or is_lost or video.is_out_of_date):
             return False
 
+        # In dense 16-20+ grids (or 10+ while gaming in background), pace small
+        # peripheral cells smoothly by skipping intermediate frames cleanly.
+        if (
+            video.rendered_size is not None
+            and video.has_new_frame
+            and not is_resized
+            and not is_lost
+            and not video.is_out_of_date
+        ):
+            min_interval = self._cell_min_interval_s(video)
+            if min_interval > 0.0:
+                now = time.monotonic()
+                if now - video.last_drawn_at < min_interval:
+                    video.render_calls.skip()
+                    video.has_new_frame = False
+                    return False
+
         self._render(video, size)
+        video.last_drawn_at = time.monotonic()
         video.has_new_frame = False
         video.is_frame_lost = False
         video.is_out_of_date = False
@@ -942,6 +1020,22 @@ class MpvRenderService(QObject):
         self._overload_timer.setInterval(OVERLOAD_CHECK_MS)
         self._overload_timer.timeout.connect(self._check_overload)
 
+        self._is_app_focused = True
+        app = QApplication.instance()
+        if app is not None:
+            self._is_app_focused = (
+                app.applicationState() == Qt.ApplicationState.ApplicationActive
+            )
+            app.applicationStateChanged.connect(self._on_app_state_changed)
+
+    def _on_app_state_changed(self, state) -> None:
+        self._is_app_focused = state == Qt.ApplicationState.ApplicationActive
+        if self._renderer is not None:
+            self._renderer.is_app_focused = self._is_app_focused
+
+    def video_count(self) -> int:
+        return len(self._listeners) + len(self._own_window_players)
+
     def _join_qt_share_group(self) -> QtShareGroup | None:
         if not env.MPV_GL_OUTPUT:
             return None
@@ -974,6 +1068,7 @@ class MpvRenderService(QObject):
             self._on_frames_ready, Qt.ConnectionType.QueuedConnection
         )
         renderer.failed.connect(self._on_failed, Qt.ConnectionType.QueuedConnection)
+        renderer.is_app_focused = self._is_app_focused
         renderer.start()
 
         return renderer
@@ -1267,6 +1362,14 @@ class MpvRenderService(QObject):
             if hasattr(player, "set_grid_video_count"):
                 player.set_grid_video_count(count)
 
+        renderer = self.__dict__.get("_renderer")
+        if renderer is not None and renderer.isRunning():
+            renderer.setPriority(
+                QThread.Priority.LowPriority
+                if count >= _LOW_PRIORITY_MIN_VIDEOS
+                else QThread.Priority.NormalPriority
+            )
+
         if count >= OVERLOAD_MIN_VIDEOS:
             if not self._overload_timer.isActive():
                 self._overload_timer.start()
@@ -1305,7 +1408,9 @@ class MpvRenderService(QObject):
             return
 
         for player in active:
-            if getattr(player, "is_manual_skip_frames", False):
+            if getattr(player, "is_manual_skip_frames", False) or getattr(
+                player, "is_enlarged", False
+            ):
                 continue
             if hasattr(player, "sample_overload_metrics"):
                 player.sample_overload_metrics(self._emit_overload_sample)
@@ -1380,7 +1485,13 @@ class MpvRenderService(QObject):
         return QGuiApplication.primaryScreen()
 
     def _frame_interval_ms(self) -> float:
-        return 1000 * paint_interval_s(self._active_screen())
+        base = 1000 * paint_interval_s(self._active_screen())
+        if (
+            not self.__dict__.get("_is_app_focused", True)
+            and len(self._listeners) >= _PACING_BG_PRESENT_MIN_VIDEOS
+        ):
+            return max(base, _PACING_BG_PRESENT_INTERVAL_MS)
+        return base
 
     def _present(self) -> None:
         # before looking at the frames: one finished after this says so again

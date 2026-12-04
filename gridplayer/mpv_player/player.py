@@ -40,7 +40,12 @@ from gridplayer.mpv_player.deinterlace import (
     makes_field_pictures,
     unavailable_modes,
 )
-from gridplayer.mpv_player.quality import FAST, high_options, is_high
+from gridplayer.mpv_player.quality import (
+    FAST,
+    high_options,
+    is_enlarged_cell,
+    is_high,
+)
 from gridplayer.mpv_player.subtitles import (
     SubtitleView,
     subtitle_codepage,
@@ -525,6 +530,16 @@ class _AudioDevices:
 _AUDIO_DEVICES = _AudioDevices()
 
 
+def _decoder_threads_for_count(video_count: int) -> int:
+    """Keep FFmpeg software-decoder thread count lean in large grids so 20+
+    videos don't spawn 80+ threads competing with foreground games."""
+    if video_count >= 16:
+        return 1
+    if video_count >= 8:
+        return 2
+    return 4
+
+
 def _pixels(size: tuple[int, int] | None) -> int | None:
     return size[0] * size[1] if size else None
 
@@ -584,6 +599,7 @@ class MpvPlayer(QObject):
         wid: int | None = None,
         conf: list[ConfLine] | None = None,
         prefer_cpu_decoder=None,
+        grid_video_count: int = 1,
     ):
         super().__init__()
 
@@ -599,7 +615,7 @@ class MpvPlayer(QObject):
         self._auto_skip_frames = False
         self._prefer_cpu_decoder = prefer_cpu_decoder
         self._picture_quality = picture_quality
-        self._grid_video_count = 1
+        self._grid_video_count = max(1, int(grid_video_count))
         # the scaling options as last sent, and High's, mpv's own: see quality.py
         self._quality_sent = FAST
         self._high_quality = FAST
@@ -772,10 +788,9 @@ class MpvPlayer(QObject):
             # frames, and was no trouble at 9 cells of 1080i on NVDEC or VAAPI.
             # Not for Direct, see below.
             "hwdec_extra_frames": 0,
-            # Software decoding only. The default is a thread per core, and
-            # each holds frames: 110 MB more RAM per 1080p video, 290 at 4K,
-            # for no fewer dropped frames in anything measured.
-            "vd_lavc_threads": 4,
+            # Software decoding only. Scales down in large grids so 20+ videos
+            # don't saturate CPU caches / foreground games.
+            "vd_lavc_threads": _decoder_threads_for_count(self._grid_video_count),
             "vd_lavc_skipframe": _SKIP_FRAMES[self._skip_frames],
             # see VideoRenderer._render
             "video_timing_offset": 0,
@@ -1592,12 +1607,19 @@ class MpvPlayer(QObject):
 
     def set_auto_skip_frames(self, is_skipping: bool) -> None:
         """Automatic overload relief: skips non-reference frames when 5+ videos
-        saturate the decoder, without overriding the user's manual setting."""
+        saturate the decoder, without overriding the user's manual setting or
+        degrading an enlarged cell."""
+        want_skip = bool(is_skipping) and not self.is_enlarged
         was_effective = self._skip_frames or self._auto_skip_frames
-        self._auto_skip_frames = bool(is_skipping)
+        self._auto_skip_frames = want_skip
         is_effective = self._skip_frames or self._auto_skip_frames
         if is_effective != was_effective:
             self.set_option("vd-lavc-skipframe", _SKIP_FRAMES[is_effective])
+
+    @property
+    def is_enlarged(self) -> bool:
+        """Whether this cell is currently displayed large (enlarged / Single Mode)."""
+        return is_enlarged_cell(_pixels(self._shown_size))
 
     @property
     def is_manual_skip_frames(self) -> bool:
@@ -1667,6 +1689,8 @@ class MpvPlayer(QObject):
         if (size, source_size) != (self._shown_size, self._shown_source):
             self._shown_size = size
             self._shown_source = source_size
+            if self.is_enlarged and self._auto_skip_frames:
+                self.set_auto_skip_frames(False)
             self._apply_quality()
 
     @property

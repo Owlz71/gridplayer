@@ -32,9 +32,17 @@ AUTO_HIGH_SHRUNK_UP_TO = 2.5
 # Once High, it holds this far past either line, so a size going to and fro over
 # one, as a window is dragged, doesn't have mpv build its shaders each time
 AUTO_HIGH_HOLDS = 0.8
-# With 5+ videos open, Auto stays on Fast (bilinear) so 2K/4K grids don't run
-# heavy lanczos/hermite shaders across every cell at once.
+# With 5+ videos open, small cells stay on Fast (bilinear) so 2K/4K grids don't
+# run heavy lanczos/hermite shaders across every cell at once, while any cell
+# enlarged past AUTO_HIGH_ENLARGED_FROM_PX (e.g. resized big or Single Mode)
+# dynamically upgrades back to High sharpness.
 AUTO_HIGH_MAX_VIDEOS = 4
+AUTO_HIGH_ENLARGED_FROM_PX = 900_000
+
+
+def is_enlarged_cell(drawn_px: int | None) -> bool:
+    """Whether a cell is displayed large enough to warrant full sharpness/FPS."""
+    return bool(drawn_px and drawn_px >= AUTO_HIGH_ENLARGED_FROM_PX)
 
 
 def high_options(option_info) -> dict[str, str]:
@@ -70,11 +78,13 @@ def is_high(
     if quality == MpvPictureQuality.FAST or not drawn_px or not source_px:
         return False
 
-    if video_count > AUTO_HIGH_MAX_VIDEOS:
-        return False
-
     give = AUTO_HIGH_HOLDS if was_high else 1
-    is_big = drawn_px >= AUTO_HIGH_FROM_PX * give
+    threshold = (
+        AUTO_HIGH_ENLARGED_FROM_PX
+        if video_count > AUTO_HIGH_MAX_VIDEOS
+        else AUTO_HIGH_FROM_PX
+    )
+    is_big = drawn_px >= threshold * give
     is_shrunk_a_lot = source_px > drawn_px * AUTO_HIGH_SHRUNK_UP_TO / give
 
     return is_big and not is_shrunk_a_lot

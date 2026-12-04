@@ -997,6 +997,7 @@ class OverlayBlock(QWidget):
         only its frame is shown."""
 
         room = self.size()
+        self.download_button.adapt_to_cell(room)
         # the controls left out, and the title row itself, for one row
         left_out: set[object] = set()
         narrower = iter(self._left_out_of_narrower())

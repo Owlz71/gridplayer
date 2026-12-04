@@ -192,7 +192,7 @@ _default_settings = {
     "playlist/save_all_settings": False,
     "playlist/save_position": False,
     "playlist/save_state": False,
-    "playlist/save_window": False,
+    "playlist/save_window": True,
     "playlist/seek_sync_mode": SeekSyncMode.DISABLED,
     "playlist/view_sync": False,
     "playlist/pause_sync": False,

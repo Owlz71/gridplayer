@@ -381,6 +381,11 @@ class VideoDriverMpv(VLCVideoDriver):
             prefer_cpu_decoder=getattr(
                 self._render_service, "is_gpu_decoder_overloaded", None
             ),
+            grid_video_count=(
+                self._render_service.video_count()
+                if hasattr(self._render_service, "video_count")
+                else 1
+            ),
             **options,
         )
 

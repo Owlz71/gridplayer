@@ -1181,14 +1181,17 @@ def test_auto_holds_high_a_little_past_the_line():
 
 def test_auto_quality_drops_to_fast_with_five_or_more_videos():
     player = _player(picture_quality=MpvPictureQuality.AUTO)
-    _playing_at(player, shown=(1920, 1080))
-    assert player.is_scaling_high
-
+    _playing_at(player, shown=(1000, 850))
     player.set_grid_video_count(5)
     assert not player.is_scaling_high
 
-    player.set_grid_video_count(4)
+    # Enlarging a cell in a 5+ video grid dynamically upgrades it to High
+    player.set_shown_size((1920, 1080), (1920, 1080))
     assert player.is_scaling_high
+
+    # Shrinking back into a small grid cell drops back to Fast
+    player.set_shown_size((640, 360), (1920, 1080))
+    assert not player.is_scaling_high
 
 
 def test_overload_monitor_enables_auto_skip_and_cpu_spill_for_5_plus_videos(

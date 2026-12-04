@@ -523,8 +523,9 @@ class WindowStateManager(ManagerBase):
         self.set_pause_minimized(value)
 
     def restore_initial_size(self):
-        if not self.parent().isMaximized() and not self.is_fullscreen():
-            self.parent().resize(QSize(*PLAYER_INITIAL_SIZE))
+        # Preserve the user's current screen placement and window size when
+        # closing or switching playlists instead of shrinking back to 800x600.
+        return
 
     def activate_window(self):
         window = self.parent()
@@ -663,7 +664,11 @@ class WindowStateManager(ManagerBase):
         ):
             self.activate_window()
         elif env.IS_WINDOWS:
-            delay = 0 if state == Qt.ApplicationState.ApplicationInactive else 20
+            from gridplayer.utils.win32_window import set_process_background_priority
+
+            is_bg = state != Qt.ApplicationState.ApplicationActive
+            set_process_background_priority(is_bg)
+            delay = 0 if is_bg else 20
             self._schedule_win32_topmost(delay_ms=delay)
 
     def _is_minimize_to_tray(self) -> bool:
@@ -692,9 +697,8 @@ class WindowStateManager(ManagerBase):
         )
 
     def window_state(self):
-        is_maximized = (
-            self.parent().isMaximized() or self._ctx.is_maximized_pre_fullscreen
-        )
+        window = self.parent()
+        is_maximized = window.isMaximized() or self._ctx.is_maximized_pre_fullscreen
 
         if self._is_in_tray:
             is_maximized = is_maximized or bool(
@@ -706,33 +710,145 @@ class WindowStateManager(ManagerBase):
         else:
             is_fullscreen = self.is_fullscreen()
 
+        if self._is_borderless_fullscreen and self._pre_fullscreen_geometry is not None:
+            normal_rect = self._pre_fullscreen_geometry
+        elif window.isMaximized() or window.isFullScreen():
+            normal_rect = window.normalGeometry()
+        else:
+            normal_rect = window.geometry()
+
+        cur_rect = window.geometry()
+        screen = window.screen()
+        payload = {
+            "b64": base64.b64encode(bytes(window.saveGeometry())).decode("ascii"),
+            "x": normal_rect.x(),
+            "y": normal_rect.y(),
+            "w": max(normal_rect.width(), PLAYER_MIN_SIZE[0]),
+            "h": max(normal_rect.height(), PLAYER_MIN_SIZE[1]),
+            "screen": screen.name() if screen is not None else "",
+            "cur_x": cur_rect.x(),
+            "cur_y": cur_rect.y(),
+        }
+
         return WindowState(
             is_maximized=is_maximized,
             is_fullscreen=is_fullscreen,
-            geometry=base64.b64encode(bytes(self.parent().saveGeometry())).decode(),
+            geometry=json.dumps(payload, separators=(",", ":")),
         )
+
+    @staticmethod
+    def _screen_by_name(name: str):
+        if not name:
+            return None
+        for screen in QGuiApplication.screens():
+            if screen.name() == name:
+                return screen
+        return None
+
+    @staticmethod
+    def _screen_at_point(x: int, y: int):
+        for screen in QGuiApplication.screens():
+            if screen.geometry().contains(x, y):
+                return screen
+        return None
+
+    def _move_to_screen(self, screen) -> None:
+        if screen is None:
+            return
+        window = self.parent()
+        avail = screen.availableGeometry()
+        w = min(max(window.width(), PLAYER_MIN_SIZE[0]), avail.width())
+        h = min(max(window.height(), PLAYER_MIN_SIZE[1]), avail.height())
+        x = avail.x() + max((avail.width() - w) // 2, 0)
+        y = avail.y() + max((avail.height() - h) // 2, 0)
+        window.setGeometry(QRect(x, y, w, h))
+
+    def _parse_window_geometry(self, raw_geometry: str):
+        if raw_geometry.startswith("{"):
+            try:
+                data = json.loads(raw_geometry)
+                if isinstance(data, dict):
+                    return data
+            except ValueError:
+                pass
+        return None
 
     @pyqtSlot(WindowState)
     def restore_window_state(self, window_state):
-        geometry = base64.b64decode(window_state.geometry.encode())
-
-        self.parent().restoreGeometry(geometry)
+        window = self.parent()
+        data = self._parse_window_geometry(window_state.geometry)
 
         # in the tray, the window comes back as the playlist has it
         if self._is_in_tray:
-            if window_state.is_fullscreen and window_state.is_maximized:
-                self._ctx.is_maximized_pre_fullscreen = True
+            if data and isinstance(data.get("b64"), str):
+                with contextlib.suppress(Exception):
+                    window.restoreGeometry(base64.b64decode(data["b64"].encode()))
+            elif data is None:
+                with contextlib.suppress(Exception):
+                    window.restoreGeometry(
+                        base64.b64decode(window_state.geometry.encode())
+                    )
+            if window_state.is_fullscreen:
+                self._ctx.is_maximized_pre_fullscreen = bool(window_state.is_maximized)
                 self._tray_restore_state = Qt.WindowState.WindowFullScreen
-            elif window_state.is_maximized and not window_state.is_fullscreen:
+            elif window_state.is_maximized:
                 self._tray_restore_state = Qt.WindowState.WindowMaximized
             else:
                 self._tray_restore_state = Qt.WindowState.WindowNoState
             return
 
-        if window_state.is_fullscreen:
-            if window_state.is_maximized:
-                self._ctx.is_maximized_pre_fullscreen = True
-                self._enter_fullscreen()
+        # Leave fullscreen first when restoring a non-fullscreen or moved state
+        if self.is_fullscreen():
+            self._exit_fullscreen()
+        elif window.isMaximized() and not (
+            window_state.is_maximized or window_state.is_fullscreen
+        ):
+            window.showNormal()
 
+        target_rect: QRect | None = None
+        target_screen = None
+
+        if data is not None:
+            x, y, w, h = data.get("x"), data.get("y"), data.get("w"), data.get("h")
+            if all(isinstance(v, int) for v in (x, y, w, h)):
+                candidate = QRect(
+                    x, y, max(w, PLAYER_MIN_SIZE[0]), max(h, PLAYER_MIN_SIZE[1])
+                )
+                if self._rect_on_any_screen(candidate):
+                    target_rect = candidate
+
+            screen_name = data.get("screen")
+            if isinstance(screen_name, str) and screen_name:
+                target_screen = self._screen_by_name(screen_name)
+            if target_screen is None:
+                cx, cy = data.get("cur_x"), data.get("cur_y")
+                if isinstance(cx, int) and isinstance(cy, int):
+                    target_screen = self._screen_at_point(cx + 16, cy + 16)
+
+            if target_rect is not None:
+                window.setGeometry(target_rect)
+            elif target_screen is not None:
+                self._move_to_screen(target_screen)
+            elif isinstance(data.get("b64"), str):
+                with contextlib.suppress(Exception):
+                    window.restoreGeometry(base64.b64decode(data["b64"].encode()))
+        else:
+            with contextlib.suppress(Exception):
+                window.restoreGeometry(base64.b64decode(window_state.geometry.encode()))
+
+        if window_state.is_fullscreen:
+            # Place onto the saved monitor before entering fullscreen so
+            # borderless fullscreen targets the exact saved screen.
+            if target_screen is not None and window.screen() is not target_screen:
+                self._move_to_screen(target_screen)
+            self._ctx.is_maximized_pre_fullscreen = bool(window_state.is_maximized)
+            self._enter_fullscreen()
+            if target_rect is not None:
+                self._pre_fullscreen_geometry = target_rect
         elif window_state.is_maximized:
-            self.parent().showMaximized()
+            if target_screen is not None and window.screen() is not target_screen:
+                self._move_to_screen(target_screen)
+            window.showMaximized()
+        else:
+            self._apply_win32_corners()
+            self._apply_win32_topmost()

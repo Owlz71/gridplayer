@@ -67,7 +67,12 @@ _TITLED = frozenset({Qt.WindowType.Window, Qt.WindowType.Dialog, Qt.WindowType.T
 
 _dwmapi = None
 _user32 = None
+_kernel32 = None
 _taskbar_list2 = False
+_process_priority_bg: bool | None = None
+
+_NORMAL_PRIORITY_CLASS = 0x00000020
+_BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 
 
 class _GUID(ctypes.Structure):
@@ -138,6 +143,37 @@ def calc_borderless_fullscreen_rect(
     if not _overlaps_any(left - 1, top, left, bottom):
         return left - 1, top, (right - left) + 1, bottom - top
     return left, top, right - left, (bottom - top) + 1
+
+
+def _load_kernel32():
+    global _kernel32
+    if _kernel32 is not None:
+        return _kernel32
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32.GetCurrentProcess.argtypes = []
+    _kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    _kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    _kernel32.SetPriorityClass.restype = wintypes.BOOL
+    return _kernel32
+
+
+def set_process_background_priority(is_background: bool) -> None:
+    """Lower Windows process priority to BELOW_NORMAL while unfocused so games
+    or foreground apps on another monitor never lose CPU scheduling to 20+
+    video decoder threads, then restore NORMAL when focused again."""
+    global _process_priority_bg
+    if not env.IS_WINDOWS:
+        return
+    is_background = bool(is_background)
+    if _process_priority_bg is is_background:
+        return
+    try:
+        k32 = _load_kernel32()
+        cls = _BELOW_NORMAL_PRIORITY_CLASS if is_background else _NORMAL_PRIORITY_CLASS
+        if k32.SetPriorityClass(k32.GetCurrentProcess(), cls):
+            _process_priority_bg = is_background
+    except OSError:
+        pass
 
 
 def _is_windows_11() -> bool:

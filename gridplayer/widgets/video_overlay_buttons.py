@@ -270,24 +270,42 @@ class OverlayVolumeButton(OverlayButton):
 
 
 class OverlayDownloadButton(OverlayButtonDynamic):
-    """Floating Liquid Glass download button (3x standard button size).
+    """Floating Liquid Glass download button that scales dynamically with cell size.
 
     Sits above the progress bar and immediately to the left of the volume
-    controls. Supports idle (download), downloading (spinning ring), and
-    cached (emerald glass checkmark) states.
+    controls. Scales smoothly between 1x and 3x standard button size so tiny
+    grid cells still fit cleanly without overflow. Supports idle (download),
+    downloading (spinning ring), and cached (emerald glass checkmark) states.
     """
 
     SIZE_MULTIPLIER = 3
+    CELL_SCALE_RATIO = 0.22
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
 
-        side = self.minimumHeight() * self.SIZE_MULTIPLIER
-        self.setMinimumSize(side, side)
-        self.setMaximumSize(side, side)
+        self._base_side = self.minimumHeight()
+        self._max_side = self._base_side * self.SIZE_MULTIPLIER
+        self._current_side = 0
+        self._apply_side(self._max_side)
         self._state = "idle"
         self._reveal_on_hover = True
         self.setToolTip("Download stream (E)")
+
+    def _apply_side(self, side: int) -> None:
+        side = max(self._base_side, min(self._max_side, int(side)))
+        if side == self._current_side:
+            return
+        self._current_side = side
+        self.setMinimumSize(side, side)
+        self.setMaximumSize(side, side)
+
+    def adapt_to_cell(self, cell_size) -> None:
+        """Scale button side proportionally to the cell's shorter dimension."""
+        shorter = min(cell_size.width(), cell_size.height())
+        if shorter <= 0:
+            return
+        self._apply_side(round(shorter * self.CELL_SCALE_RATIO))
 
     def is_revealed(self) -> bool:
         return not self._reveal_on_hover or self._is_down or self.is_under_pointer()
