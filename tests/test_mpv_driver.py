@@ -1226,11 +1226,21 @@ def test_overload_monitor_enables_auto_skip_and_cpu_spill_for_5_plus_videos(
     service._handle_overload_sample(target, 20, 15.0, 60.0)
     assert not target.is_auto_skip_frames
 
+    # Stage 1: live-offloads a saturated GPU cell to CPU first to preserve 60fps
     now[0] += 2.0
     service._handle_overload_sample(target, 45, 14.0, 60.0)
+    assert not target.is_auto_skip_frames
+    assert not target.is_using_hwdec
+    assert ("set", "hwdec", "no") in target.mpv.commands
+    assert service.is_gpu_decoder_overloaded()
+
+    # Stage 2: if STILL overloaded after offloading to CPU, enables nonref skip
+    now[0] += 2.0
+    service._handle_overload_sample(target, 70, 14.0, 60.0)
+    now[0] += 2.0
+    service._handle_overload_sample(target, 95, 14.0, 60.0)
     assert target.is_auto_skip_frames
     assert ("set", "vd-lavc-skipframe", "nonref") in target.mpv.commands
-    assert service.is_gpu_decoder_overloaded()
 
     # A 6th video with AUTO CPU decoding spills to CPU while GPU decoder is saturated
     sixth = _player(
@@ -1517,7 +1527,7 @@ def test_options_into_its_own_window_on_windows(monkeypatch):
 
     assert options["vo"] == "gpu"
     assert options["gpu_api"] == "d3d11"
-    assert options["d3d11_flip"] is False
+    assert options["d3d11_flip"] is True
     assert options["d3d11_sync_interval"] == 0
     assert options["wid"] == 1234
     # the overlay over it takes the mouse

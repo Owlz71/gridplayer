@@ -1580,6 +1580,7 @@ class VideoBlock(QWidget):
 
         # VLC has already looped it seamlessly, which is the whole point
         if is_plain_loop:
+            self.stream.note_loop_completed()
             return
 
         self.loop_end_action()
@@ -1642,6 +1643,7 @@ class VideoBlock(QWidget):
         return True
 
     def _loop_to_start(self):
+        self.stream.note_loop_completed()
         if self.video_params.is_start_random:
             self.seek_random(is_viewers=False)
         else:

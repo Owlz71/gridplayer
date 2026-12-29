@@ -335,10 +335,9 @@ class VideoFrameMpvWindow(MpvFrame, VideoFrameVLC):
         if not media.is_audio_only:
             fill_black(self.video_clip)
             fill_black(self.video_surface)
-            # Note: with d3d11_flip=False (BitBlt swapchain) mpv presents into
-            # the HWND's shared DWM surface rather than a DirectComposition
-            # flip-model layer above GDI; keep WS_CLIPCHILDREN intact so Qt's
-            # black fills never paint over mpv's video and cause flicker.
+            if env.IS_WINDOWS:
+                _paint_under_children(self.video_clip)
+                _paint_under_children(self.video_surface)
 
     def driver_setup(self, vlc_options) -> VideoDriverMpvWindow:
         return VideoDriverMpvWindow(

@@ -15,8 +15,6 @@ from gridplayer.mpv_player.player import _decoder_threads_for_count
 from gridplayer.mpv_player.quality import is_enlarged_cell, is_high
 from gridplayer.mpv_player.renderer import (
     _PACING_BG_PRESENT_INTERVAL_MS,
-    _PACING_WALL_BG_INTERVAL_S,
-    _PACING_WALL_FOCUSED_INTERVAL_S,
     MpvRenderService,
     VideoRenderer,
 )
@@ -120,13 +118,17 @@ def test_quality_stays_fast_on_small_cells_and_upgrades_when_enlarged():
     )
 
 
-def test_decoder_threads_scale_down_for_dense_grids():
+def test_decoder_threads_scale_by_cpu_cores(mocker):
+    mocker.patch("gridplayer.mpv_player.player.os.cpu_count", return_value=20)
     assert _decoder_threads_for_count(4) == 4
     assert _decoder_threads_for_count(10) == 2
+    assert _decoder_threads_for_count(20) == 2
+
+    mocker.patch("gridplayer.mpv_player.player.os.cpu_count", return_value=8)
     assert _decoder_threads_for_count(20) == 1
 
 
-def test_renderer_paces_dense_small_cells_but_keeps_enlarged_uncapped():
+def test_renderer_keeps_cells_uncapped_for_60fps_plus():
     renderer = VideoRenderer.__new__(VideoRenderer)
     renderer._videos = [SimpleNamespace() for _ in range(20)]
     renderer.is_app_focused = True
@@ -135,19 +137,14 @@ def test_renderer_paces_dense_small_cells_but_keeps_enlarged_uncapped():
     enlarged_video = SimpleNamespace(player=SimpleNamespace(is_enlarged=True))
 
     assert renderer._cell_min_interval_s(enlarged_video) == 0.0
-    assert renderer._cell_min_interval_s(small_video) == pytest.approx(
-        _PACING_WALL_FOCUSED_INTERVAL_S
-    )
+    assert renderer._cell_min_interval_s(small_video) == 0.0
 
-    # Background / gaming on another monitor paces even lighter
     renderer.is_app_focused = False
     assert renderer._cell_min_interval_s(enlarged_video) == 0.0
-    assert renderer._cell_min_interval_s(small_video) == pytest.approx(
-        _PACING_WALL_BG_INTERVAL_S
-    )
+    assert renderer._cell_min_interval_s(small_video) == 0.0
 
 
-def test_render_service_caps_present_cadence_in_background_for_large_grids(mocker):
+def test_render_service_caps_background_present_at_60hz_for_large_grids(mocker):
     service = MpvRenderService.__new__(MpvRenderService)
     service._listeners = {object(): object() for _ in range(16)}
     service._is_app_focused = True
@@ -159,9 +156,10 @@ def test_render_service_caps_present_cadence_in_background_for_large_grids(mocke
     # Focused -> full 144 Hz refresh cadence
     assert service._frame_interval_ms() < 10.0
 
-    # Unfocused (gaming on primary monitor) -> capped to 30 Hz
+    # Unfocused (gaming on primary monitor) -> smooth 60 Hz floor (16.67ms)
     service._is_app_focused = False
     assert service._frame_interval_ms() == pytest.approx(_PACING_BG_PRESENT_INTERVAL_MS)
+    assert service._frame_interval_ms() < 17.0
 
 
 def test_process_background_priority_toggles_cleanly(mocker):
@@ -187,3 +185,86 @@ def test_process_background_priority_toggles_cleanly(mocker):
         fake_k32.SetPriorityClass.call_args_list[1].args[1]
         == win32_window._NORMAL_PRIORITY_CLASS
     )
+
+
+def test_fast_uses_rgba8_fbo_and_high_restores_auto():
+    from gridplayer.mpv_player.quality import FAST, high_options
+
+    assert FAST["fbo-format"] == "rgba8"
+    high = high_options(
+        lambda name: {"default-value": "auto"} if name == "fbo-format" else None
+    )
+    assert high["fbo-format"] == "auto"
+
+
+def test_renderer_coalesces_dense_shared_gl_rounds():
+    import collections
+
+    from gridplayer.mpv_player.renderer import _GL_BATCH_INTERVAL_S
+
+    renderer = VideoRenderer.__new__(VideoRenderer)
+    renderer.is_gl_output = True
+    renderer._is_stopping = False
+    renderer._jobs = collections.deque()
+    renderer._last_round_at = 10.0
+
+    # Small grid (<6 videos): zero batching delay
+    renderer._videos = [SimpleNamespace() for _ in range(4)]
+    assert renderer._batch_wait_s(10.001) == 0.0
+
+    # Dense grid (12 videos): coalesces within 1/120s window
+    renderer._videos = [SimpleNamespace() for _ in range(12)]
+    wait = renderer._batch_wait_s(10.002)
+    assert wait == pytest.approx(_GL_BATCH_INTERVAL_S - 0.002)
+
+    # Pending lifecycle job bypasses batch wait immediately
+    renderer._jobs.append((lambda v: None, SimpleNamespace()))
+    assert renderer._batch_wait_s(10.002) == 0.0
+
+
+def test_proactive_hwdec_split_on_high_core_cpu(mocker):
+    import logging
+
+    from gridplayer.mpv_player.renderer import PROACTIVE_HWDEC_MAX_VIDEOS
+
+    service = MpvRenderService.__new__(MpvRenderService)
+    service._log = logging.getLogger("test")
+    service._listeners = {}
+    service._own_window_players = set()
+    service._gpu_decoder_overloaded_until = 0.0
+
+    def _fake_player(*, has_restarted=False, can_spill=True):
+        p = SimpleNamespace(
+            is_using_hwdec=True,
+            has_restarted=has_restarted,
+            can_spill_to_cpu=can_spill,
+            spilled=False,
+        )
+
+        def spill():
+            if not p.can_spill_to_cpu:
+                return False
+            p.spilled = True
+            p.is_using_hwdec = False
+            p.can_spill_to_cpu = False
+            return True
+
+        p.spill_to_cpu = spill
+        return p
+
+    # 8 already-playing cells + 4 newly added cells on a 20-core CPU (e.g. 265K)
+    playing = [_fake_player(has_restarted=True) for _ in range(8)]
+    new_cells = [_fake_player(has_restarted=False) for _ in range(4)]
+    all_players = playing + new_cells
+
+    # Low-core CPU (8 cores): no proactive spill
+    mocker.patch("gridplayer.mpv_player.renderer.os.cpu_count", return_value=8)
+    service._rebalance_hwdec(all_players)
+    assert sum(1 for p in all_players if p.is_using_hwdec) == 12
+
+    # High-core CPU (20 cores): spills exactly 4 excess cells, preferring new ones
+    mocker.patch("gridplayer.mpv_player.renderer.os.cpu_count", return_value=20)
+    service._rebalance_hwdec(all_players)
+    assert sum(1 for p in all_players if p.is_using_hwdec) == PROACTIVE_HWDEC_MAX_VIDEOS
+    assert all(p.is_using_hwdec for p in playing)
+    assert all(p.spilled for p in new_cells)

@@ -42,6 +42,7 @@ A video goes away in three steps, in this order:
 import collections
 import ctypes
 import logging
+import os
 import re
 import sys
 import threading
@@ -80,15 +81,18 @@ _GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117
 _GL_SYNC_FLUSH_COMMANDS_BIT = 0x00000001
 _GL_SYNC_TIMEOUT_NS = 50_000_000
 
-# Multi-video pacing thresholds so 20+ grids stay smooth without starving a
-# foreground game on another monitor; enlarged cells always render uncapped.
-_PACING_BG_MIN_VIDEOS = 10
-_PACING_WALL_MIN_VIDEOS = 16
-_PACING_WALL_FOCUSED_INTERVAL_S = 1.0 / 30.0
-_PACING_WALL_BG_INTERVAL_S = 1.0 / 24.0
-_PACING_BG_PRESENT_MIN_VIDEOS = 12
-_PACING_BG_PRESENT_INTERVAL_MS = 1000.0 / 30.0
+# Lower render-thread priority on dense grids so foreground games win CPU/GPU
+# scheduling without artificially capping video playback below 60+ fps.
 _LOW_PRIORITY_MIN_VIDEOS = 10
+# Max simultaneous background present rate cap is disabled by default so 10-20+
+# local videos can hold 60+ fps; only OS process/thread priority yields to games.
+_PACING_BG_PRESENT_MIN_VIDEOS = 12
+_PACING_BG_PRESENT_INTERVAL_MS = 1000.0 / 60.0
+# Batch-coalesce Shared GL render rounds on dense grids (6+ videos) so 10-20+
+# 60fps videos don't trigger 1,000+ glFenceSync GPU flushes/sec. An ~8.3ms
+# batch window still supports 120Hz presentation while collapsing GPU flushes ~10x.
+_GL_BATCH_MIN_VIDEOS = 6
+_GL_BATCH_INTERVAL_S = 1.0 / 120.0
 
 _c = ctypes
 _GL_FUNCS = {
@@ -478,7 +482,9 @@ class VideoRenderer(QThread):
         self._log = logging.getLogger(self.__class__.__name__)
 
         self._wake = threading.Event()
+        self._job_wake = threading.Event()
         self._is_stopping = False
+        self._last_round_at = 0.0
         self._videos: list[RenderedVideo] = []
         # One queue for opening and closing: a video closed right after it was
         # added has to be seen in that order, whenever this thread gets to look.
@@ -522,6 +528,7 @@ class VideoRenderer(QThread):
 
     def add(self, video: RenderedVideo) -> None:
         self._jobs.append((self._init_video, video))
+        self._job_wake.set()
         self.wake()
 
     def videos_held(self) -> list[RenderedVideo]:
@@ -534,6 +541,7 @@ class VideoRenderer(QThread):
 
     def remove(self, video: RenderedVideo) -> None:
         self._jobs.append((self._release_video, video))
+        self._job_wake.set()
         self.wake()
 
     def wake(self) -> None:
@@ -543,9 +551,24 @@ class VideoRenderer(QThread):
         """Finish, freeing every video; False if it didn't in time."""
 
         self._is_stopping = True
+        self._job_wake.set()
         self.wake()
 
         return self.wait(STOP_WAIT_MS)
+
+    def _batch_wait_s(self, now: float) -> float:
+        """Short coalescing window on dense Shared GL grids so multiple ready
+        cells render in one batched round + one GPU fence sync instead of
+        flushing the GPU 1,000+ times/sec."""
+        if (
+            not self.is_gl_output
+            or len(self._videos) < _GL_BATCH_MIN_VIDEOS
+            or self._jobs
+            or self._is_stopping
+        ):
+            return 0.0
+        remaining = _GL_BATCH_INTERVAL_S - (now - self._last_round_at)
+        return remaining if remaining > 0.0 else 0.0
 
     def run(self):
         if not self.is_software:
@@ -561,7 +584,19 @@ class VideoRenderer(QThread):
                 job, video = self._jobs.popleft()
                 job(video)
 
-            self._render_round()
+            wait_s = self._batch_wait_s(time.monotonic())
+            if wait_s > 0.0:
+                self._job_wake.wait(wait_s)
+                self._job_wake.clear()
+                while self._jobs:
+                    job, video = self._jobs.popleft()
+                    job(video)
+                if self._is_stopping:
+                    break
+                self._wake.clear()
+
+            if self._render_round():
+                self._last_round_at = time.monotonic()
 
         self._cleanup()
 
@@ -606,19 +641,10 @@ class VideoRenderer(QThread):
         self._gl.glFinish()
 
     def _cell_min_interval_s(self, video: RenderedVideo) -> float:
-        """Per-cell render pacing in dense grids (20+ videos or background
-        gaming). Enlarged cells always render at full uncapped frame rate."""
-        if getattr(video.player, "is_enlarged", False):
-            return 0.0
-        count = len(self._videos)
-        if count >= _PACING_WALL_MIN_VIDEOS:
-            return (
-                _PACING_WALL_FOCUSED_INTERVAL_S
-                if self.is_app_focused
-                else _PACING_WALL_BG_INTERVAL_S
-            )
-        if count >= _PACING_BG_MIN_VIDEOS and not self.is_app_focused:
-            return _PACING_WALL_FOCUSED_INTERVAL_S
+        """Per-cell render pacing: uncapped (0.0) so 10-20+ videos can hold
+        full 60+ fps on capable hardware (e.g. multi-core CPU + dual media
+        engine GPUs). Foreground games are protected via OS process/thread
+        priority and fence sync rather than hard 24/30fps caps."""
         return 0.0
 
     def _pick_formats(self) -> None:
@@ -734,7 +760,7 @@ class VideoRenderer(QThread):
 
         return texture.value
 
-    def _render_round(self) -> None:
+    def _render_round(self) -> bool:
         rendered = []
 
         for video in list(self._videos):
@@ -761,6 +787,8 @@ class VideoRenderer(QThread):
         if rendered and not self.is_present_due:
             self.is_present_due = True
             self.frames_ready.emit()
+
+        return bool(rendered)
 
     def _render_if_due(self, video: RenderedVideo) -> bool:
         if video.needs_update:
@@ -951,9 +979,17 @@ OWN_WINDOW_GONE_WAIT_MS = 3000
 OVERLOAD_MIN_VIDEOS = 5
 OVERLOAD_CHECK_MS = 2000
 OVERLOAD_DROP_RATE_PER_S = 6.0
-OVERLOAD_FPS_RATIO = 0.6
+# React as soon as FPS slips below 85% of source (e.g. <51fps on 60fps video)
+# so Stage 1 live CPU offload relieves GPU Video Decode before visible stutter.
+OVERLOAD_FPS_RATIO = 0.85
 OVERLOAD_STREAK_TO_ENABLE = 2
 OVERLOAD_GPU_COOLDOWN_S = 30.0
+# On high-core-count CPUs (12+ logical cores, e.g. Core Ultra 7 265K / Ryzen 9),
+# proactively cap concurrent GPU hardware-decoded small cells so GPU Video Decode
+# stays around ~40-60% instead of pinning at 100% with 10-20+ videos, while extra
+# CPU cores smoothly decode overflow cells at 60fps. Enlarged cells restore GPU.
+PROACTIVE_CPU_SPLIT_MIN_CORES = 12
+PROACTIVE_HWDEC_MAX_VIDEOS = 8
 
 
 class MpvRenderService(QObject):
@@ -1349,11 +1385,41 @@ class MpvRenderService(QObject):
         )
 
     def is_gpu_decoder_overloaded(self) -> bool:
-        """Whether 5+ active videos are currently saturating GPU decoding."""
-        return (
-            len(self._players()) >= OVERLOAD_MIN_VIDEOS
-            and time.monotonic() < self._gpu_decoder_overloaded_until
-        )
+        """Whether 5+ active videos are currently saturating GPU decoding, or a
+        high-core CPU already has more than the proactive GPU hwdec cap."""
+        players = self._players()
+        if len(players) < OVERLOAD_MIN_VIDEOS:
+            return False
+        if time.monotonic() < self._gpu_decoder_overloaded_until:
+            return True
+        if (os.cpu_count() or 0) >= PROACTIVE_CPU_SPLIT_MIN_CORES:
+            hwdec_count = sum(1 for p in players if getattr(p, "is_using_hwdec", False))
+            if hwdec_count > PROACTIVE_HWDEC_MAX_VIDEOS:
+                return True
+        return False
+
+    def _rebalance_hwdec(self, players: list) -> None:
+        """Proactively split 9+ small cells across GPU + CPU on high-core CPUs
+        so GPU Video Decode stays cool instead of hitting 100%."""
+        if (os.cpu_count() or 0) < PROACTIVE_CPU_SPLIT_MIN_CORES:
+            return
+        hwdec_players = [p for p in players if getattr(p, "is_using_hwdec", False)]
+        excess = len(hwdec_players) - PROACTIVE_HWDEC_MAX_VIDEOS
+        if excess <= 0:
+            return
+        # Spill newly added / non-restarted small cells first so already-playing
+        # videos never hitch mid-playback.
+        candidates = [p for p in hwdec_players if getattr(p, "can_spill_to_cpu", False)]
+        candidates.sort(key=lambda p: bool(getattr(p, "has_restarted", False)))
+        for player in candidates[:excess]:
+            if player.spill_to_cpu():
+                self._log.info(
+                    "Proactively offloading cell to CPU decoding"
+                    " (%d/%d GPU hwdec cap on %d-core CPU)",
+                    PROACTIVE_HWDEC_MAX_VIDEOS,
+                    len(players),
+                    os.cpu_count() or 0,
+                )
 
     def _sync_grid_video_count(self) -> None:
         players = self._players()
@@ -1361,6 +1427,8 @@ class MpvRenderService(QObject):
         for player in players:
             if hasattr(player, "set_grid_video_count"):
                 player.set_grid_video_count(count)
+
+        self._rebalance_hwdec(players)
 
         renderer = self.__dict__.get("_renderer")
         if renderer is not None and renderer.isRunning():
@@ -1449,6 +1517,26 @@ class MpvRenderService(QObject):
             if streak >= OVERLOAD_STREAK_TO_ENABLE:
                 if getattr(player, "is_using_hwdec", False):
                     self._gpu_decoder_overloaded_until = now + OVERLOAD_GPU_COOLDOWN_S
+                    # Stage 1 (60fps-preserving): live-offload this small cell
+                    # from the saturated GPU media engine to CPU decoding so GPU
+                    # and CPU run in parallel instead of halving FPS via skipframe.
+                    if (
+                        getattr(player, "can_spill_to_cpu", False)
+                        and player.spill_to_cpu()
+                    ):
+                        self._overload_streak[player] = 0
+                        self._log.info(
+                            "GPU decoder saturated with %d videos (vf=%.1f/%.1f,"
+                            " drops=%.1f/s); live-offloading cell to CPU decoding"
+                            " to preserve 60fps",
+                            len(self._players()),
+                            vf_fps,
+                            src_fps,
+                            drop_rate,
+                        )
+                        return
+                # Stage 2 (last resort): both GPU and CPU are saturated, skip
+                # non-reference frames so playback degrades gracefully.
                 if hasattr(player, "set_auto_skip_frames") and not getattr(
                     player, "is_auto_skip_frames", False
                 ):

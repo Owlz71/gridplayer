@@ -619,6 +619,74 @@ class TestVideoBlockIntegration:
         assert kwargs["force"] is True
         assert callable(kwargs["on_done"])
 
+    def test_auto_download_after_two_loops(self, mocker, monkeypatch):
+        from gridplayer.models.video import Video
+        from gridplayer.widgets.video_block import VideoBlock
+        from gridplayer.widgets.video_block_stream import StreamControl
+
+        enqueue = mocker.patch.object(
+            stream_cache, "enqueue_download", return_value=True
+        )
+        mocker.patch.object(stream_cache, "is_downloading", return_value=False)
+        mocker.patch.object(stream_cache, "has_valid_entry", return_value=False)
+
+        cache_enabled = [True]
+        fake_settings = Mock()
+        fake_settings.get.side_effect = lambda key: (
+            cache_enabled[0] if key == "streaming/cache_enabled" else None
+        )
+        monkeypatch.setattr(
+            "gridplayer.widgets.video_block_stream.Settings",
+            lambda: fake_settings,
+        )
+
+        block = Mock(spec=VideoBlock)
+        block.is_live = False
+        block.is_closing = False
+        block._default_title = "Loop VOD"
+        block.site_length_ms = 8000
+        block.chapters = Mock(site_chapters=())
+        block.info_change = Mock()
+        block.download_state_change = Mock()
+        block.video_params = Video(uri="https://example.com/loop.mp4")
+
+        mocker.patch("gridplayer.widgets.video_block_stream.QTimer")
+        ctrl = StreamControl(block)
+        url = "https://example.com/loop.mp4"
+        stream = Stream(url=url, protocol="direct")
+        ctrl._cache_candidate = (url, stream, {})
+
+        # Loop 1 -> should not download yet
+        assert ctrl.note_loop_completed() is False
+        enqueue.assert_not_called()
+
+        # Loop 2 -> automatically triggers local download
+        assert ctrl.note_loop_completed() is True
+        enqueue.assert_called_once()
+        assert enqueue.call_args.kwargs["url"] == url
+
+        # Loop 3 -> does not trigger again for the same playback
+        assert ctrl.note_loop_completed() is False
+        enqueue.assert_called_once()
+
+        # Resetting candidate resets loop count; disabled cache skips auto-download
+        ctrl.forget_cache_candidate()
+        ctrl._cache_candidate = (url, stream, {})
+        cache_enabled[0] = False
+        assert ctrl.note_loop_completed() is False
+        assert ctrl.note_loop_completed() is False
+        enqueue.assert_called_once()
+
+        # Plain loop wrap on VideoBlock delegates to stream.note_loop_completed
+        block.stream = ctrl
+        cache_enabled[0] = True
+        ctrl.forget_cache_candidate()
+        ctrl._cache_candidate = (url, stream, {})
+        VideoBlock._loop_wrapped(block)
+        enqueue.assert_called_once()
+        VideoBlock._loop_wrapped(block)
+        assert enqueue.call_count == 2
+
     def test_overlay_download_button_size_and_placement(self):
         from gridplayer.widgets.video_overlay import OverlayBlock
 

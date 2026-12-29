@@ -11,7 +11,9 @@ video shrunk into the whole window a tenth. Hence Auto.
 
 from gridplayer.params.static import MpvPictureQuality
 
-# mpv's `fast` profile: bilinear both ways, nothing done in linear light, no dither
+# mpv's `fast` profile: bilinear both ways, nothing done in linear light, no dither,
+# and 8-bit FBOs (rgba8 instead of 16-bit half-float) to cut GPU 3D bandwidth ~40-50%
+# across dense multi-video grids; high_options() restores mpv's default `auto` when enlarged.
 FAST = {
     "scale": "bilinear",
     "dscale": "bilinear",
@@ -21,6 +23,7 @@ FAST = {
     "sigmoid-upscaling": "no",
     "hdr-compute-peak": "no",
     "allow-delayed-peak-detect": "yes",
+    "fbo-format": "rgba8",
 }
 
 # Auto: High for a picture drawn at least this big, about a 720p screen's worth:

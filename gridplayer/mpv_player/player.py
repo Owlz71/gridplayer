@@ -531,13 +531,20 @@ _AUDIO_DEVICES = _AudioDevices()
 
 
 def _decoder_threads_for_count(video_count: int) -> int:
-    """Keep FFmpeg software-decoder thread count lean in large grids so 20+
-    videos don't spawn 80+ threads competing with foreground games."""
+    """Scale FFmpeg software-decoder threads by CPU core count and grid size.
+
+    High-core CPUs (e.g. 16-20+ cores like Ultra 7 265K) keep >=2 threads per
+    video even at 20+ cells so 1080p60/HEVC streams hold 60fps smoothly without
+    spawning excessive threads.
+    """
+    cores = os.cpu_count() or 8
+    if video_count < 8:
+        return 4
+    if cores >= 16:
+        return 2
     if video_count >= 16:
         return 1
-    if video_count >= 8:
-        return 2
-    return 4
+    return 2
 
 
 def _pixels(size: tuple[int, int] | None) -> int | None:
@@ -611,8 +618,10 @@ class MpvPlayer(QObject):
         self._mpv_module = mpv_module
         self.media_input = media_input
         self._hwdec = hwdec
+        self._cpu_when_low = cpu_when_low
         self._skip_frames = skip_frames
         self._auto_skip_frames = False
+        self._spilled_to_cpu = False
         self._prefer_cpu_decoder = prefer_cpu_decoder
         self._picture_quality = picture_quality
         self._grid_video_count = max(1, int(grid_video_count))
@@ -917,10 +926,13 @@ class MpvPlayer(QObject):
 
         if env.IS_WINDOWS:
             options["gpu_api"] = "d3d11"
-            # Blt-model swapchain composited by DWM in a single pass instead of
-            # per-cell flip-model MPO planes: avoids secondary-monitor fullscreen
-            # MPO flicker and 5+ cell MPO plane thrashing / VSync stalls.
-            options["d3d11_flip"] = False
+            # DirectComposition flip-model swapchain avoids 1,000+ per-frame BitBlt
+            # copies/sec into DWM redirection bitmaps (which pegs GPU 3D on Intel Arc
+            # and other modern GPUs). Secondary-monitor fullscreen flicker is prevented
+            # at the HWND level by +1px outer-edge overscan in win32_window.py.
+            # sync_interval=0 keeps each cell non-blocking so 10-20+ cells never stall
+            # on VSync.
+            options["d3d11_flip"] = True
             options["d3d11_sync_interval"] = 0
         else:
             # The window is an X11 one. Left to itself, mpv on a Wayland desktop
@@ -1457,6 +1469,8 @@ class MpvPlayer(QObject):
         return mode in _REFUSED_MODES or mode in unavailable_modes(abilities.known())
 
     def _hwdec_for(self, video_filter: str) -> str:
+        if self._spilled_to_cpu:
+            return "no"
         return _HWDEC_TO_CPU if video_filter and self._hwdec != "no" else self._hwdec
 
     def _apply_deinterlace(self) -> None:
@@ -1633,6 +1647,39 @@ class MpvPlayer(QObject):
     def is_using_hwdec(self) -> bool:
         return bool(self._hwdec_current and self._hwdec_current != "no")
 
+    @property
+    def can_spill_to_cpu(self) -> bool:
+        """Whether this player can live-offload decoding from a saturated GPU
+        media engine onto the CPU to keep 60fps+ across 10-20+ cells."""
+        return (
+            self._cpu_when_low
+            and not self._is_software
+            and not self._spilled_to_cpu
+            and not self.is_enlarged
+            and self._hwdec != "no"
+            and self.is_using_hwdec
+        )
+
+    def spill_to_cpu(self) -> bool:
+        """Live-switch this cell from GPU hardware decoding to CPU decoding so
+        GPU and CPU decoders work in parallel at 60fps+ instead of dropping all
+        cells when the GPU media engine hits 100%."""
+        if not self.can_spill_to_cpu:
+            return False
+        self._spilled_to_cpu = True
+        self._hwdec_current = "no"
+        with self._telling:
+            self._tell_decoder("no")
+        return True
+
+    def restore_hwdec_if_spilled(self) -> None:
+        """Restore hardware decoding when a spilled cell is enlarged."""
+        if not self._spilled_to_cpu or self._hwdec == "no":
+            return
+        self._spilled_to_cpu = False
+        with self._telling:
+            self._tell_decoder(self._hwdec_for(self._deinterlace_options["vf"]))
+
     def sample_overload_metrics(self, on_sample) -> None:
         """Read drop count and rendered/source FPS asynchronously (no GUI block)."""
         if (
@@ -1689,8 +1736,11 @@ class MpvPlayer(QObject):
         if (size, source_size) != (self._shown_size, self._shown_source):
             self._shown_size = size
             self._shown_source = source_size
-            if self.is_enlarged and self._auto_skip_frames:
-                self.set_auto_skip_frames(False)
+            if self.is_enlarged:
+                if self._auto_skip_frames:
+                    self.set_auto_skip_frames(False)
+                if self._spilled_to_cpu:
+                    self.restore_hwdec_if_spilled()
             self._apply_quality()
 
     @property
@@ -1968,7 +2018,8 @@ class MpvPlayer(QObject):
         video there. Once, as it first starts: a decoder changed later would take
         moving the frames over, and a hitch."""
 
-        if not self._is_decoder_due:
+        if not self._is_decoder_due or self._spilled_to_cpu:
+            self._is_decoder_due = False
             return
 
         self._is_decoder_due = False
@@ -1982,6 +2033,7 @@ class MpvPlayer(QObject):
                 "GPU video decoder overloaded with multiple videos, decoding on the CPU"
             )
             self._hwdec = "no"
+            self._hwdec_current = "no"
             self._deinterlace_options["hwdec"] = "no"
             self.mpv.command("set", "hwdec", "no")
             return

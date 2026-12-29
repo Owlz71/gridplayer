@@ -28,6 +28,7 @@ from gridplayer.models.stream import (
     short_quality_name,
 )
 from gridplayer.models.video import is_http_url
+from gridplayer.settings import Settings
 from gridplayer.utils import stream_cache
 from gridplayer.utils.qt import translate
 from gridplayer.utils.video_errors import ProxyFailure
@@ -45,6 +46,9 @@ MAX_QUALITY_ADAPT_DELAY_S = 3600
 
 # what a live manifest's picture is picked for in a pane not shown yet
 HIDDEN_PANE_HEIGHT_PX = 720
+
+# Automatically save a non-live stream to local cache once it has looped this many times
+AUTO_DOWNLOAD_LOOP_COUNT = 2
 
 
 class StreamControl(VideoBlockPart):
@@ -67,10 +71,13 @@ class StreamControl(VideoBlockPart):
         # that turns seeks down; see SEEK_RETRIES in video_block
         self.is_adaptive = False
 
-        # stream available for manual local download (button click or E key)
+        # stream available for local download (button click, E key, or auto after loops)
         self._cache_candidate = None
         # source URL when playing directly from the local stream cache
         self._cached_url: str | None = None
+        # completed loop passes for the current uncached stream
+        self._loop_count = 0
+        self._auto_download_triggered = False
 
         self._adapt_timer = QTimer(block)
         self._adapt_timer.setSingleShot(True)
@@ -88,12 +95,41 @@ class StreamControl(VideoBlockPart):
     def forget_cache_candidate(self):
         self._cache_candidate = None
         self._cached_url = None
+        self._loop_count = 0
+        self._auto_download_triggered = False
         self.sync_download_state()
 
     def mark_playing_cached(self, url: str):
         self._cache_candidate = None
         self._cached_url = url
+        self._loop_count = 0
+        self._auto_download_triggered = False
         self.sync_download_state()
+
+    def note_loop_completed(self) -> bool:
+        """Count a completed playback loop and auto-download to local cache
+        once the stream has looped AUTO_DOWNLOAD_LOOP_COUNT times."""
+        if self._block.is_closing or self._block.is_live:
+            return False
+
+        if self._cached_url is not None or self._cache_candidate is None:
+            return False
+
+        if self._auto_download_triggered:
+            return False
+
+        if not Settings().get("streaming/cache_enabled"):
+            return False
+
+        if self.download_state() != "idle":
+            return False
+
+        self._loop_count += 1
+        if self._loop_count < AUTO_DOWNLOAD_LOOP_COUNT:
+            return False
+
+        self._auto_download_triggered = True
+        return self.download_current()
 
     @property
     def can_download(self) -> bool:
@@ -529,6 +565,8 @@ class StreamControl(VideoBlockPart):
             url, stream_audio = self._add_to_proxy(self._with_origin(stream, quality))
 
         self._cached_url = None
+        self._loop_count = 0
+        self._auto_download_triggered = False
         source_url = self._block.played_uri
         # a site's page link, where it names the video for good: the media
         # link behind it carries a token that is new on every visit
