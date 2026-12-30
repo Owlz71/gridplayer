@@ -1,65 +1,45 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <!-- Dark charcoal rounded-square base matching teacup icon -->
-    <linearGradient id="bgGrad" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#33353b"/>
-      <stop offset="50%" stop-color="#27292e"/>
-      <stop offset="100%" stop-color="#1d1e23"/>
-    </linearGradient>
-
-    <linearGradient id="borderGrad" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#5d606a" stop-opacity="0.88"/>
-      <stop offset="45%" stop-color="#3e4149" stop-opacity="0.5"/>
-      <stop offset="100%" stop-color="#17181c" stop-opacity="0.92"/>
-    </linearGradient>
-
-    <!-- Soft ambient cyan-blue aura behind the slime (like teacup's glow) -->
-    <radialGradient id="slimeAura" cx="50%" cy="52%" r="46%">
-      <stop offset="0%" stop-color="#5ec8ff" stop-opacity="0.46"/>
-      <stop offset="55%" stop-color="#3aa0f2" stop-opacity="0.18"/>
-      <stop offset="100%" stop-color="#3aa0f2" stop-opacity="0"/>
-    </radialGradient>
-
-    <!-- Soft contact shadow under slime -->
+    <!-- Subtle contact shadow under slime -->
     <radialGradient id="groundShadow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#05080e" stop-opacity="0.65"/>
-      <stop offset="55%" stop-color="#090d14" stop-opacity="0.28"/>
-      <stop offset="100%" stop-color="#090d14" stop-opacity="0"/>
+      <stop offset="0%" stop-color="#051326" stop-opacity="0.45"/>
+      <stop offset="62%" stop-color="#081b33" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#081b33" stop-opacity="0"/>
     </radialGradient>
 
     <!-- Main jelly slime body gradient -->
-    <radialGradient id="slimeBody" cx="42%" cy="28%" r="70%" fx="37%" fy="22%">
-      <stop offset="0%" stop-color="#92d8ff"/>
-      <stop offset="28%" stop-color="#52b3fb"/>
+    <radialGradient id="slimeBody" cx="42%" cy="28%" r="70%" fx="36%" fy="22%">
+      <stop offset="0%" stop-color="#96dcff"/>
+      <stop offset="28%" stop-color="#52b4fc"/>
       <stop offset="68%" stop-color="#2884dc"/>
-      <stop offset="90%" stop-color="#1961b3"/>
-      <stop offset="100%" stop-color="#134b8e"/>
+      <stop offset="90%" stop-color="#1960b3"/>
+      <stop offset="100%" stop-color="#124a8e"/>
     </radialGradient>
+
+    <!-- Smooth bottom 3D depth inside slime -->
+    <linearGradient id="bottomDepth" x1="0" y1="0.54" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0e3c73" stop-opacity="0"/>
+      <stop offset="70%" stop-color="#0e3c73" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#092852" stop-opacity="0.48"/>
+    </linearGradient>
 
     <!-- Inner rim bounce light at bottom of translucent jelly -->
     <radialGradient id="slimeBottomGlow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#7ce2ff" stop-opacity="0.42"/>
-      <stop offset="60%" stop-color="#4bb7f5" stop-opacity="0.12"/>
+      <stop offset="0%" stop-color="#80e5ff" stop-opacity="0.46"/>
+      <stop offset="60%" stop-color="#4bb7f5" stop-opacity="0.14"/>
       <stop offset="100%" stop-color="#4bb7f5" stop-opacity="0"/>
     </radialGradient>
 
     <!-- Glossy top specular sheen -->
     <linearGradient id="topGloss" x1="0.2" y1="0" x2="0.6" y2="1">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.66"/>
-      <stop offset="55%" stop-color="#d4f2ff" stop-opacity="0.18"/>
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.68"/>
+      <stop offset="55%" stop-color="#d4f2ff" stop-opacity="0.20"/>
       <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
-    </linearGradient>
-
-    <!-- Smooth bottom shading inside slime (no hard cutoff at sides) -->
-    <linearGradient id="bottomDepth" x1="0" y1="0.55" x2="0" y2="1">
-      <stop offset="0%" stop-color="#0e3c73" stop-opacity="0"/>
-      <stop offset="72%" stop-color="#0e3c73" stop-opacity="0.16"/>
-      <stop offset="100%" stop-color="#0a2c59" stop-opacity="0.45"/>
     </linearGradient>
 
     <!-- Soft white-mint glow for eyes & mouth -->
     <filter id="faceGlow" x="-35%" y="-35%" width="170%" height="170%">
-      <feGaussianBlur stdDeviation="5.5" result="blur"/>
+      <feGaussianBlur stdDeviation="7" result="blur"/>
       <feMerge>
         <feMergeNode in="blur"/>
         <feMergeNode in="SourceGraphic"/>
@@ -68,99 +48,79 @@
 
     <linearGradient id="eyeFill" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#ffffff"/>
-      <stop offset="100%" stop-color="#ecfaff"/>
+      <stop offset="100%" stop-color="#eefbff"/>
     </linearGradient>
-
-    <!-- Slightly larger, fuller slime silhouette matching teacup icon visual weight -->
-    <clipPath id="slimeClip">
-      <path d="M 256 96
-               C 356 96, 424 168, 424 268
-               C 424 358, 362 408, 256 408
-               C 150 408, 88 358, 88 268
-               C 88 168, 156 96, 256 96 Z"/>
-    </clipPath>
   </defs>
 
-  <!-- Rounded-square dark icon container -->
-  <rect x="18" y="18" width="476" height="476" rx="110" ry="110"
-        fill="url(#bgGrad)" stroke="url(#borderGrad)" stroke-width="5"/>
+  <!-- Soft ground shadow (transparent background outside) -->
+  <ellipse cx="256" cy="466" rx="188" ry="26" fill="url(#groundShadow)"/>
 
-  <!-- Subtle inner top highlight on container -->
-  <rect x="23" y="23" width="466" height="466" rx="105" ry="105"
-        fill="none" stroke="#ffffff" stroke-opacity="0.06" stroke-width="2"/>
-
-  <!-- Soft blue ambient glow behind slime -->
-  <circle cx="256" cy="258" r="212" fill="url(#slimeAura)"/>
-
-  <!-- Soft diffused ground shadow (no harsh rim) -->
-  <ellipse cx="256" cy="408" rx="156" ry="30" fill="url(#groundShadow)"/>
-
-  <!-- Slime jelly silhouette -->
-  <path d="M 256 96
-           C 356 96, 424 168, 424 268
-           C 424 358, 362 408, 256 408
-           C 150 408, 88 358, 88 268
-           C 88 168, 156 96, 256 96 Z"
+  <!-- Large full-bleed jelly slime silhouette (464px wide x 426px tall) -->
+  <path d="M 256 38
+           C 392 38, 488 136, 488 272
+           C 488 396, 402 464, 256 464
+           C 110 464, 24 396, 24 272
+           C 24 136, 120 38, 256 38 Z"
         fill="url(#slimeBody)"/>
 
-  <!-- Smooth bottom 3D depth (exact same silhouette, no clipPath needed for Qt SVG) -->
-  <path d="M 256 96
-           C 356 96, 424 168, 424 268
-           C 424 358, 362 408, 256 408
-           C 150 408, 88 358, 88 268
-           C 88 168, 156 96, 256 96 Z"
-        fill="url(#bottomDepth)" stroke="#144d8a" stroke-opacity="0.5" stroke-width="5"/>
+  <!-- Smooth bottom 3D depth + crisp dark-blue outline for clarity on light & dark backgrounds -->
+  <path d="M 256 38
+           C 392 38, 488 136, 488 272
+           C 488 396, 402 464, 256 464
+           C 110 464, 24 396, 24 272
+           C 24 136, 120 38, 256 38 Z"
+        fill="url(#bottomDepth)" stroke="#0f3d75" stroke-opacity="0.72" stroke-width="8"/>
 
-  <!-- Internal lighting & jelly highlights (strictly inside silhouette) -->
+  <!-- Internal lighting & jelly highlights -->
   <g>
     <!-- Bottom translucent bounce light strictly inside body -->
-    <ellipse cx="256" cy="364" rx="112" ry="34" fill="url(#slimeBottomGlow)"/>
+    <ellipse cx="256" cy="404" rx="154" ry="44" fill="url(#slimeBottomGlow)"/>
 
     <!-- Upper-left main dome gloss -->
-    <path d="M 132 196
-             C 150 132, 204 106, 268 106
-             C 306 106, 336 118, 352 136
-             C 320 130, 288 132, 248 148
-             C 198 168, 162 202, 144 246
-             C 130 232, 126 216, 132 196 Z"
+    <path d="M 86 174
+             C 110 86, 184 52, 272 52
+             C 324 52, 366 68, 388 92
+             C 344 84, 300 88, 246 110
+             C 176 138, 128 184, 102 244
+             C 82 224, 78 202, 86 174 Z"
           fill="url(#topGloss)"/>
 
     <!-- Crisp jelly specular oval highlight (top-left) -->
-    <ellipse cx="168" cy="170" rx="36" ry="16" transform="rotate(-34 168 170)"
-             fill="#ffffff" fill-opacity="0.64"/>
-    <circle cx="130" cy="218" r="9" fill="#ffffff" fill-opacity="0.5"/>
+    <ellipse cx="136" cy="140" rx="50" ry="22" transform="rotate(-34 136 140)"
+             fill="#ffffff" fill-opacity="0.66"/>
+    <circle cx="82" cy="204" r="12.5" fill="#ffffff" fill-opacity="0.52"/>
 
     <!-- Subtle right-top rim light -->
-    <path d="M 366 150 C 394 178, 408 216, 410 258"
-          fill="none" stroke="#b8e9ff" stroke-opacity="0.36" stroke-width="7.5" stroke-linecap="round"/>
+    <path d="M 408 112 C 446 150, 466 202, 468 258"
+          fill="none" stroke="#b8e9ff" stroke-opacity="0.38" stroke-width="10" stroke-linecap="round"/>
 
     <!-- Bottom-left water reflection curve -->
-    <path d="M 126 334 C 154 372, 204 390, 264 390"
-          fill="none" stroke="#b4f0ff" stroke-opacity="0.32" stroke-width="8" stroke-linecap="round"/>
+    <path d="M 78 362 C 116 414, 184 440, 268 440"
+          fill="none" stroke="#b4f0ff" stroke-opacity="0.35" stroke-width="11" stroke-linecap="round"/>
   </g>
 
   <!-- Glowing slime face: two vertical oval eyes + cute small open mouth -->
   <g filter="url(#faceGlow)">
     <!-- Soft mint-cyan halo behind eyes & mouth -->
-    <ellipse cx="209" cy="234" rx="23" ry="45" fill="#9effec" fill-opacity="0.42"/>
-    <ellipse cx="303" cy="234" rx="23" ry="45" fill="#9effec" fill-opacity="0.42"/>
-    <path d="M 235 312
-             Q 256 305, 277 312
-             Q 281 319, 270 336
-             Q 256 353, 242 336
-             Q 231 319, 235 312 Z"
-          fill="#a6f4ff" fill-opacity="0.45"/>
+    <ellipse cx="192" cy="226" rx="31" ry="61" fill="#9effec" fill-opacity="0.44"/>
+    <ellipse cx="320" cy="226" rx="31" ry="61" fill="#9effec" fill-opacity="0.44"/>
+    <path d="M 227 332
+             Q 256 322, 285 332
+             Q 290 342, 275 365
+             Q 256 388, 237 365
+             Q 222 342, 227 332 Z"
+          fill="#a6f4ff" fill-opacity="0.46"/>
 
     <!-- Bright white eyes -->
-    <ellipse cx="209" cy="234" rx="19" ry="40" fill="url(#eyeFill)"/>
-    <ellipse cx="303" cy="234" rx="19" ry="40" fill="url(#eyeFill)"/>
+    <ellipse cx="192" cy="226" rx="26" ry="54" fill="url(#eyeFill)"/>
+    <ellipse cx="320" cy="226" rx="26" ry="54" fill="url(#eyeFill)"/>
 
     <!-- Cute small rounded triangle mouth -->
-    <path d="M 238 314
-             Q 256 308, 274 314
-             Q 277 320, 267 335
-             Q 256 349, 245 335
-             Q 235 320, 238 314 Z"
+    <path d="M 231 335
+             Q 256 327, 281 335
+             Q 285 343, 271 364
+             Q 256 382, 241 364
+             Q 227 343, 231 335 Z"
           fill="url(#eyeFill)"/>
   </g>
 </svg>
