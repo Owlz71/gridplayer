@@ -566,6 +566,16 @@ def calc_fit_size(
     return max(round(width * scale), 2), max(round(height * scale), 2)
 
 
+def _is_local_file_uri(uri: str) -> bool:
+    """Whether a media URI points to a local/filesystem file (never a live stream)."""
+
+    if not uri:
+        return False
+    if uri.lower().startswith("file://"):
+        return True
+    return "://" not in uri
+
+
 class MpvPlayer(QObject):
     media_loaded = pyqtSignal(Media)
     playback_restarted = pyqtSignal()
@@ -712,6 +722,7 @@ class MpvPlayer(QObject):
         self.is_picture_held = False
 
         self._is_media_read = False
+        self._was_live_guessed = False
         self._media: Media | None = None
         self._audio_devices: tuple[AudioDevice, ...] = ()
         self.has_restarted = False
@@ -773,6 +784,7 @@ class MpvPlayer(QObject):
         self.mpv.observe_property("pause", self._on_pause)
         self.mpv.observe_property("hwdec-current", self._on_hwdec)
         self.mpv.observe_property("chapter-list", self._on_chapter_list)
+        self.mpv.observe_property("duration", self._on_duration)
         self.mpv.observe_property("eof-reached", self._on_eof)
 
         if self._has_auto_deinterlace:
@@ -811,8 +823,12 @@ class MpvPlayer(QObject):
             "keep_open_pause": False,
             "mute": True,
             "osd_level": 0,
-            "demuxer_max_bytes": "32MiB",
-            "demuxer_max_back_bytes": "16MiB",
+            "demuxer_max_bytes": (
+                "8MiB" if _is_local_file_uri(media_input.uri) else "32MiB"
+            ),
+            "demuxer_max_back_bytes": (
+                "4MiB" if _is_local_file_uri(media_input.uri) else "16MiB"
+            ),
             "input_default_bindings": False,
             "input_vo_keyboard": False,
             # files beside a video are only offered once asked for
@@ -1739,7 +1755,10 @@ class MpvPlayer(QObject):
             if self.is_enlarged:
                 if self._auto_skip_frames:
                     self.set_auto_skip_frames(False)
-                if self._spilled_to_cpu:
+                # Avoid hot-restarting the hardware decoder repeatedly during
+                # slideshow/grid toggles in dense playlists (9+ videos), where
+                # CPU decoding for 1-4 active slides is already stutter-free.
+                if self._spilled_to_cpu and self._grid_video_count <= 8:
                     self.restore_hwdec_if_spilled()
             self._apply_quality()
 
@@ -2269,6 +2288,33 @@ class MpvPlayer(QObject):
 
             self.chapters_changed.emit(self._media)
 
+    def _on_duration(self, _name, value) -> None:
+        """Pick up duration if mpv only learns it after file-loaded."""
+
+        if not value or value <= 0:
+            return
+
+        new_length = int(value * 1000)
+        if new_length <= 0:
+            return
+
+        with self._telling:
+            if self._is_closing or not self._is_media_read or self._media is None:
+                return
+            if self.media_input.is_live and not self._was_live_guessed:
+                return
+            if self._media.length == new_length:
+                return
+
+            if self._was_live_guessed:
+                self._was_live_guessed = False
+                self.media_input.is_live = False
+                self.set_option("loop-file", "inf")
+
+            self._media = dataclasses.replace(self._media, length=new_length)
+            self.media_input.length = new_length
+            self.tracks_changed.emit(self._media)
+
     def _read_media(self) -> None:
         try:
             media = self._media_from_tracks()
@@ -2281,8 +2327,11 @@ class MpvPlayer(QObject):
             self.tracks_changed.emit(media)
             return
 
-        # no length to go by, here as in VLC: a random start has none to pick from
-        if media.length == -1:
+        # Local files are never live streams: keep looping even if mpv has not
+        # reported duration yet at file-loaded (duration observer will fill it in).
+        if media.length == -1 and not _is_local_file_uri(self.media_input.uri):
+            if not self.media_input.is_live:
+                self._was_live_guessed = True
             self.media_input.is_live = True
             # or at its end it's taken as a video to go round
             self.set_option("loop-file", "no")
@@ -2420,8 +2469,14 @@ class MpvPlayer(QObject):
         media = self._read_tracks()
         duration = self.mpv.duration
 
-        if duration and not self.media_input.is_live:
+        if duration and duration > 0 and not self.media_input.is_live:
             media.length = int(duration * 1000)
+        elif (
+            self.media_input.length
+            and self.media_input.length > 0
+            and not self.media_input.is_live
+        ):
+            media.length = self.media_input.length
 
         media.audio_devices = self._audio_devices
         media.chapters = _chapters(self.mpv.chapter_list)

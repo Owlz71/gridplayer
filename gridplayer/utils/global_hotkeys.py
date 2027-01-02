@@ -61,6 +61,8 @@ _NAMED_VK: dict[str, int] = {
     "right": 0x27,
     "down": 0x28,
     "pause": 0x13,
+    "capslock": 0x14,
+    "caps lock": 0x14,
     "print": 0x2C,
     "media play": 0xB3,
     "media pause": 0xB3,

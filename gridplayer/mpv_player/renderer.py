@@ -560,12 +560,21 @@ class VideoRenderer(QThread):
         """Short coalescing window on dense Shared GL grids so multiple ready
         cells render in one batched round + one GPU fence sync instead of
         flushing the GPU 1,000+ times/sec."""
-        if (
-            not self.is_gl_output
-            or len(self._videos) < _GL_BATCH_MIN_VIDEOS
-            or self._jobs
-            or self._is_stopping
-        ):
+        if not self.is_gl_output or self._jobs or self._is_stopping:
+            return 0.0
+        active_count = 0
+        for video in self._videos:
+            player = getattr(video, "player", None)
+            if player is None:
+                active_count += 1
+            elif not getattr(player, "is_paused", False) and (
+                getattr(video, "rendered_size", None) is None
+                or player.is_drawn()
+            ):
+                active_count += 1
+            if active_count >= _GL_BATCH_MIN_VIDEOS:
+                break
+        if active_count < _GL_BATCH_MIN_VIDEOS:
             return 0.0
         remaining = _GL_BATCH_INTERVAL_S - (now - self._last_round_at)
         return remaining if remaining > 0.0 else 0.0
@@ -799,6 +808,15 @@ class VideoRenderer(QThread):
                 video.is_frame_lost = False
             elif time.monotonic() - video.update_said_at >= _FRAME_LET_GO_S:
                 video.is_frame_lost = True
+        elif (
+            video.rendered_size is not None
+            and not video.has_new_frame
+            and not video.is_frame_lost
+            and not video.is_out_of_date
+            and not video.player.is_drawn()
+        ):
+            # Hidden/paused background video (e.g. slideshow mode): zero work
+            return False
 
         size = video.player.render_size()
 

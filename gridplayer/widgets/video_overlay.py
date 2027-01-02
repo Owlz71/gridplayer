@@ -176,6 +176,7 @@ class OverlayBlock(QWidget):
         self._mode = OverlayMode.VIDEO
         self._is_on_chrome = False
         self._last_position = (0, 0)
+        self._position_dirty = False
         self._volume_button_wanted = True
         self._is_volume_hovered = False
         self._download_state = "hidden"
@@ -533,9 +534,29 @@ class OverlayBlock(QWidget):
 
         # the bar is there or not by whether there is a length: told the
         # time several times a second, laid out again only as that changes
-        if (length > 0) != (last_length > 0):
+        length_presence_changed = (length > 0) != (last_length > 0)
+        if length_presence_changed:
             self._sync_bottom_bar()
 
+        # Skip text formatting and progress bar repaints while the overlay is
+        # hidden (saves ~85 GUI updates/sec across a 17-video grid); flushed
+        # immediately when the overlay is shown.
+        if (
+            not length_presence_changed
+            and length == last_length
+            and (
+                not self.isVisible()
+                or not getattr(self, "is_shown", True)
+                or not self._is_chrome_visible
+            )
+        ):
+            self._position_dirty = True
+            return
+
+        self._apply_position(position, length)
+
+    def _apply_position(self, position, length):
+        self._position_dirty = False
         if length <= 0:
             position_txt = get_time_txt(position // 1000)
 
@@ -806,6 +827,8 @@ class OverlayBlock(QWidget):
 
     def set_is_chrome_visible(self, visible: bool):
         self._is_chrome_visible = visible
+        if visible and self._position_dirty:
+            self._apply_position(*self._last_position)
         self._fit_controls()
         self._sync_border()
         self._sync_bottom_bar()
@@ -917,6 +940,8 @@ class OverlayBlock(QWidget):
 
     def show(self):
         self._cancel_fade()
+        if self._position_dirty:
+            self._apply_position(*self._last_position)
         super().show()
 
     def hide(self):
@@ -1613,6 +1638,8 @@ class OverlayFakeInvisible(OverlayBlockFloating):
             self.setVisible(True)
 
         self._is_visible = True
+        if self._position_dirty:
+            self._apply_position(*self._last_position)
 
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
         self.update()

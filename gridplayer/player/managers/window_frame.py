@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from PyQt6.QtCore import QEvent, QPoint, Qt, QTimer
 from PyQt6.QtGui import QCursor, QWindow
-from PyQt6.QtWidgets import QAbstractButton, QApplication
+from PyQt6.QtWidgets import QAbstractButton, QAbstractSlider, QApplication
 
 from gridplayer.params import env
 from gridplayer.player.managers.base import ManagerBase
@@ -37,8 +37,8 @@ MOVE_DRAG_THRESHOLD = 4
 # Top-right very-edge corner trigger zone so hovering a video's close button
 # (~10..33px inset) never triggers the window controls by accident.
 TOP_RIGHT_EDGE_THICKNESS = 8
-TOP_RIGHT_EDGE_WIDTH = 146
-TOP_RIGHT_EDGE_WIDTH_COMPACT = 114
+TOP_RIGHT_EDGE_WIDTH = 210
+TOP_RIGHT_EDGE_WIDTH_COMPACT = 178
 TOP_RIGHT_EDGE_HEIGHT = 38
 CONTROLS_HIDE_DELAY_MS = 140
 
@@ -199,6 +199,8 @@ class WindowFrameManager(ManagerBase):
             controls = WindowControlsOverlay(
                 self.parent(), show_stay_on_top=self._is_stay_on_top_available()
             )
+            controls.auto_slideshow_clicked.connect(self._on_toggle_auto_slideshow)
+            controls.slideshow_clicked.connect(self._on_toggle_slideshow)
             controls.stay_on_top_clicked.connect(self._on_toggle_stay_on_top)
             controls.minimize_clicked.connect(self._on_minimize)
             controls.maximize_clicked.connect(self._on_toggle_maximize)
@@ -219,6 +221,45 @@ class WindowFrameManager(ManagerBase):
         if commands is not None and hasattr(commands, "is_stay_on_top"):
             return bool(commands.is_stay_on_top())
         return False
+
+    def _is_auto_slideshow(self) -> bool:
+        commands = getattr(self._ctx, "commands", None)
+        if commands is not None and hasattr(commands, "is_auto_slideshow_mode"):
+            return bool(commands.is_auto_slideshow_mode())
+        return False
+
+    def _auto_slideshow_status_text(self) -> str:
+        commands = getattr(self._ctx, "commands", None)
+        if commands is not None and hasattr(commands, "auto_slideshow_status_text"):
+            return str(commands.auto_slideshow_status_text() or "")
+        return ""
+
+    def _on_toggle_auto_slideshow(self) -> None:
+        commands = getattr(self._ctx, "commands", None)
+        if commands is not None and hasattr(commands, "toggle_auto_slideshow"):
+            commands.toggle_auto_slideshow()
+        self._sync_controls_state()
+
+    def _is_slideshow(self) -> bool:
+        commands = getattr(self._ctx, "commands", None)
+        if commands is not None and hasattr(commands, "is_slideshow_mode"):
+            return bool(commands.is_slideshow_mode())
+        return False
+
+    def _is_slideshow_pinned(self) -> bool:
+        commands = getattr(self._ctx, "commands", None)
+        if commands is not None and hasattr(commands, "is_slideshow_pinned"):
+            return bool(commands.is_slideshow_pinned())
+        return False
+
+    def _on_toggle_slideshow(self) -> None:
+        commands = getattr(self._ctx, "commands", None)
+        if commands is not None and hasattr(commands, "toggle_slideshow"):
+            commands.toggle_slideshow()
+        self._sync_controls_state()
+
+    def sync_controls_state(self, *_) -> None:
+        self._sync_controls_state()
 
     def _on_toggle_stay_on_top(self) -> None:
         commands = getattr(self._ctx, "commands", None)
@@ -301,6 +342,12 @@ class WindowFrameManager(ManagerBase):
             window.isMaximized() or is_window_fullscreen(window)
         )
         self._controls.set_stay_on_top_state(self._is_stay_on_top())
+        self._controls.set_auto_slideshow_state(
+            self._is_auto_slideshow(), self._auto_slideshow_status_text()
+        )
+        self._controls.set_slideshow_state(
+            self._is_slideshow(), self._is_slideshow_pinned()
+        )
         if self._controls.isVisible():
             self._controls.reposition()
 
@@ -357,7 +404,9 @@ class WindowFrameManager(ManagerBase):
 
         widget = QApplication.widgetAt(global_pos)
         while widget is not None and widget is not self.parent():
-            if isinstance(widget, (OverlayButton, OverlayBar, QAbstractButton)):
+            if isinstance(
+                widget, (OverlayButton, OverlayBar, QAbstractButton, QAbstractSlider)
+            ) or getattr(widget, "is_interactive_card", False):
                 return True
             widget = widget.parentWidget()
 

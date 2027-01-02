@@ -1,10 +1,13 @@
+import re
 import weakref
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from PyQt6.QtCore import QDir, QTimer, pyqtSignal
+from PyQt6.QtCore import QTimer, pyqtSignal
 from PyQt6.QtWidgets import QFileDialog, QMessageBox
 
+from gridplayer.dialogs.input_dialog import QCustomTextInput
 from gridplayer.dialogs.messagebox import QCustomMessageBox
 from gridplayer.dialogs.playlist_settings import PlaylistSettingsDialog
 from gridplayer.models.grid_state import GridState
@@ -25,11 +28,32 @@ from gridplayer.playlist_settings import (
     overrides_from_playlist,
 )
 from gridplayer.settings import Settings
+from gridplayer.utils.app_dir import get_playlists_dir
 from gridplayer.utils.files import get_playlist_path
 from gridplayer.utils.qt import is_modal_open, translate
 from gridplayer.version import __display_name__
 
 _TITLE_REFRESH_MS = 500
+_INVALID_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def _next_date_playlist_name(playlists_dir: Path) -> str:
+    base = datetime.now().astimezone().date().isoformat()
+    if not (playlists_dir / f"{base}.gpls").exists():
+        return base
+
+    index = 2
+    while (playlists_dir / f"{base} ({index}).gpls").exists():
+        index += 1
+    return f"{base} ({index})"
+
+
+def _sanitize_playlist_name(name: str) -> str:
+    stem = name.strip()
+    if stem.lower().endswith(".gpls"):
+        stem = stem[:-5].strip()
+    stem = _INVALID_FILENAME_CHARS.sub("_", stem).strip(" .")
+    return stem
 
 
 def window_title(video_title: str | None, playlist_path: Path | None) -> str:
@@ -121,6 +145,7 @@ class PlaylistManager(ManagerBase):
     def commands(self):
         return {
             "open_playlist": self.cmd_open_playlist,
+            "load_playlist_file": self.load_playlist_file,
             "save_playlist": self.cmd_save_playlist,
             "save_playlist_as": self.cmd_save_playlist_as,
             "close_playlist": self.cmd_close_playlist,
@@ -260,6 +285,7 @@ class PlaylistManager(ManagerBase):
         dialog = QFileDialog(
             parent=self.parent(),
             caption=translate("Dialog - Open Playlist", "Open Playlist", "Header"),
+            directory=str(get_playlists_dir()),
         )
         dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
 
@@ -283,6 +309,7 @@ class PlaylistManager(ManagerBase):
             return False
 
         self.cmd_force_close_playlist()
+        self.remember_last_playlist()
 
         return True
 
@@ -303,7 +330,9 @@ class PlaylistManager(ManagerBase):
         if self._saved_playlist_path is not None:
             return self._write_playlist(playlist, self._saved_playlist_path)
 
-        return self._save_playlist_via_dialog(playlist)
+        playlists_dir = get_playlists_dir()
+        file_path = playlists_dir / f"{_next_date_playlist_name(playlists_dir)}.gpls"
+        return self._write_playlist(playlist, file_path)
 
     def cmd_save_playlist_as(self) -> bool:
         return self._save_playlist_via_dialog(self._make_playlist())
@@ -497,6 +526,9 @@ class PlaylistManager(ManagerBase):
         return ret != QMessageBox.StandardButton.Cancel
 
     def _is_playlist_changed(self):
+        if getattr(self._ctx, "is_slideshow_pool_mode", False):
+            return False
+
         if self._saved_playlist_state is None:
             return False
 
@@ -534,33 +566,27 @@ class PlaylistManager(ManagerBase):
         return hash(rest), lists
 
     def _save_playlist_via_dialog(self, playlist: Playlist) -> bool:
-        if self._saved_playlist_path is not None:
-            save_path = self._saved_playlist_path
-        else:
-            save_path = Path(QDir.homePath()) / "Untitled.gpls"
+        playlists_dir = get_playlists_dir()
+        default_name = _next_date_playlist_name(playlists_dir)
 
-        self._log.debug(f"Proposed playlist save path: {save_path}")
-
-        file_path, _ = QFileDialog.getSaveFileName(
-            parent=self.parent(),
-            caption=translate("Dialog - Save Playlist", "Save Playlist", "Header"),
-            directory=str(save_path),
-            filter="*.gpls",
+        self._log.debug(
+            f"Proposed playlist save path: {playlists_dir / f'{default_name}.gpls'}"
         )
 
-        if not file_path:
+        name = QCustomTextInput.get_name(
+            parent=self.parent(),
+            title=translate("Dialog - Save Playlist", "Save Playlist", "Header"),
+            initial_value=default_name,
+        )
+
+        if name is None:
             return False
 
-        file_path = Path(file_path)
+        safe_name = _sanitize_playlist_name(name) or default_name
+        file_path = playlists_dir / f"{safe_name}.gpls"
 
-        # filename placeholder is not available if file doesn't exist
-        # problematic for new playlists, need to prevent accidental overwrite
-        # occurs in Flatpak, maybe in other sandboxes that use portal
-        if file_path.suffix.lower() != ".gpls":
-            file_path = file_path.with_suffix(".gpls")
-
-            if self._is_overwrite_denied(file_path):
-                return False
+        if self._is_overwrite_denied(file_path):
+            return False
 
         return self._write_playlist(playlist, file_path)
 
@@ -660,6 +686,9 @@ class PlaylistManager(ManagerBase):
     def _set_saved_playlist(self, path: Path | None) -> None:
         self._saved_playlist_path = path
         self._saved_playlist_state = _held_lightly(self._playlist_state())
+
+        if path is not None:
+            self.remember_last_playlist()
 
         self.update_window_title()
 

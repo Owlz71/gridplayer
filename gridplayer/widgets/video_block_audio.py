@@ -699,13 +699,22 @@ class AudioControl(VideoBlockPart):
 
         self._block.is_muted_change.emit(self._block.video_params.is_muted)
 
+    @property
+    def _effective_volume(self) -> float:
+        master = getattr(self._block._ctx, "global_volume", 1.0)
+        return max(0.0, min(1.0, round(self._block.video_params.volume * master, 4)))
+
     @only_initialized
     def set_volume(self, percent):
         self._block.video_params.volume = round(percent, 2)
 
-        self._block.video_driver.audio_set_volume(self._block.video_params.volume)
+        self._block.video_driver.audio_set_volume(self._effective_volume)
 
         self._block.volume_change.emit(percent)
+
+    @only_initialized
+    def apply_global_volume(self) -> None:
+        self._block.video_driver.audio_set_volume(self._effective_volume)
 
     @only_initialized
     def volume_increase(self):

@@ -10,6 +10,7 @@ PORTABLE_APP_DIR = "portable_data"
 
 # the cache in the data folder, where that is the one used
 CACHE_DIR_NAME = "cache"
+PLAYLISTS_DIR_NAME = "playlists"
 
 ENV_USER_DATA_DIR = "GP_USER_DATA_DIR"
 
@@ -75,3 +76,18 @@ def get_app_cache_dir() -> Path:
         return get_app_data_dir() / CACHE_DIR_NAME
 
     return Path(cache_dir)
+
+
+def get_playlists_dir() -> Path:
+    """Default directory where saved playlists are stored."""
+
+    if get_user_data_dir_override() is not None:
+        playlists_dir = get_app_data_dir() / PLAYLISTS_DIR_NAME
+    elif env.IS_PYINSTALLER:
+        playlists_dir = Path(sys.executable).parent / PLAYLISTS_DIR_NAME
+    else:
+        playlists_dir = get_app_data_dir() / PLAYLISTS_DIR_NAME
+
+    playlists_dir.mkdir(parents=True, exist_ok=True)
+
+    return playlists_dir

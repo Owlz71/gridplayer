@@ -129,7 +129,12 @@ class TestClipboardWatchManager:
             cw_module.QApplication, "clipboard", staticmethod(lambda: clipboard)
         )
 
-        ctx = SimpleNamespace(commands=SimpleNamespace(add_media=added.append))
+        ctx = SimpleNamespace(
+            commands=SimpleNamespace(
+                add_media=added.append,
+                add_media_at_start=added.append,
+            )
+        )
         manager = ClipboardWatchManager(context=ctx)
         manager.init()
 
@@ -188,6 +193,23 @@ class TestClipboardWatchManager:
         QTest.qWait(40)
 
         assert env.added == [[url]]
+
+    def test_auto_adds_copied_local_video_files_and_ignores_others(self, env, tmp_path):
+        vid = tmp_path / "telegram_clip.mp4"
+        vid.write_bytes(b"mp4-data")
+        txt = tmp_path / "notes.txt"
+        txt.write_text("hi", encoding="utf-8")
+
+        env.clipboard.simulate_copy(
+            "",
+            urls=[
+                QUrl.fromLocalFile(str(vid)).toString(),
+                QUrl.fromLocalFile(str(txt)).toString(),
+            ],
+        )
+        QTest.qWait(40)
+
+        assert env.added == [[str(vid)]]
 
     def test_ignores_own_clipboard_copies(self, env):
         env.clipboard.simulate_copy(

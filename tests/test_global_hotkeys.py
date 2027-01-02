@@ -33,6 +33,7 @@ def test_global_shortcut_normalization():
 
     assert normalize_shortcut("global:ctrl+alt+p") == "Global:Ctrl+Alt+P"
     assert normalize_shortcut("Global:Ctrl+Return") == "Global:Ctrl+Enter"
+    assert normalize_shortcut("Global:Alt+CapsLock") == "Global:Alt+CapsLock"
     # Mouse chords and hold keys cannot be global hotkeys
     assert normalize_shortcut("Global:Click") is None
     assert normalize_shortcut("Global:Hold Shift") is None
@@ -49,6 +50,7 @@ def test_global_shortcut_normalization():
         ("Global:Ctrl+Shift+Right", (0x0002 | 0x0004, 0x27)),
         ("Global:Meta+F9", (0x0008, 0x78)),
         ("Global:Alt+M", (0x0001, ord("M"))),
+        ("Global:Alt+CapsLock", (0x0001, 0x14)),
         ("Global:Ctrl+Alt+0", (0x0002 | 0x0001, ord("0"))),
         ("Global:Ctrl+Alt++", (0x0002 | 0x0001, 0xBB)),
         ("Global:Ctrl+Alt+]", (0x0002 | 0x0001, 0xDD)),

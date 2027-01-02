@@ -91,6 +91,8 @@ class SingleModeManager(ManagerBase):
             self.single_mode_off()
 
     def is_single_mode_available(self):
+        if getattr(self._ctx, "is_slideshow_mode", False):
+            return False
         return (
             len(self._ctx.video_blocks) >= 1
             and self._ctx.commands.grid_cell_count() > 1

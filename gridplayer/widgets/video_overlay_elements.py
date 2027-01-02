@@ -1613,7 +1613,9 @@ class OverlayProgressBar(OverlayBar):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self._update_position(event.pos().x())
+            self._update_position(self._get_x_within_bounds(event.pos().x()))
+            event.accept()
+            return
 
         event.ignore()
 
@@ -1850,8 +1852,15 @@ class OverlayProgressBar(OverlayBar):
         self.update()
 
     def _update_position(self, x):
-        self.progress_select_x = x
-        new_position = self.progress_select_x / self.width()
+        width = self.width()
+        if width <= 0:
+            return
+        clamped = self._get_x_within_bounds(x)
+        self.progress_select_x = clamped
+        # Avoid emitting 1.0 when dragging past the right edge, which seeks to EOF
+        # and immediately wraps playback back to 0.
+        safe_x = min(clamped, width - 1) if width > 1 else clamped
+        new_position = max(0.0, min(1.0, safe_x / width))
         self.position_changed.emit(new_position)
 
     def _get_x_within_bounds(self, x):

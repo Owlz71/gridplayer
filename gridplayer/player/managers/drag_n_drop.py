@@ -125,6 +125,14 @@ class DragNDropManager(ManagerBase):
         if event.button() != Qt.MouseButton.LeftButton:
             return
 
+        # Never start a cell drag from an interactive overlay control (e.g. seek/volume bar)
+        overlay = getattr(vb_under_mouse, "overlay", None)
+        if overlay is not None and overlay.is_control_at(
+            event.globalPosition().toPoint()
+        ):
+            self._drag_start_position = None
+            return
+
         # dragging the picture about instead, see PanManager (a selection
         # to zoom to has taken its press before this, see ZoomSelectManager)
         if self._ctx.commands.is_pan_press(event):
@@ -180,7 +188,11 @@ class DragNDropManager(ManagerBase):
         # and none dragged out to another window either (it would be one
         # drag here, another there). Files dropped from outside are still
         # added, Single Mode left for the grid they go into
-        if is_modal_open() or self._ctx.is_single_mode:
+        if (
+            is_modal_open()
+            or self._ctx.is_single_mode
+            or getattr(self._ctx, "is_slideshow_mode", False)
+        ):
             return False
 
         # in Free Tiles, a press on a tile is the tile's until the pointer

@@ -26,8 +26,8 @@ from PyQt6.QtWidgets import QWidget
 from gridplayer.params import env
 from gridplayer.utils.qt import translate
 
-_PILL_WIDTH_3 = 102
-_PILL_WIDTH_4 = 134
+_PILL_WIDTH_5 = 166
+_PILL_WIDTH_6 = 198
 _PILL_HEIGHT = 28
 _PILL_PAD_X = 3
 _PILL_PAD_Y = 3
@@ -39,13 +39,22 @@ _RIGHT_MARGIN = 4
 _FADE_IN_MS = 110
 _FADE_OUT_MS = 140
 
-_BUTTON_ORDER_3 = ("minimize", "maximize", "close")
-_BUTTON_ORDER_4 = ("stay_on_top", "minimize", "maximize", "close")
+_BUTTON_ORDER_5 = ("auto_slideshow", "slideshow", "minimize", "maximize", "close")
+_BUTTON_ORDER_6 = (
+    "auto_slideshow",
+    "slideshow",
+    "stay_on_top",
+    "minimize",
+    "maximize",
+    "close",
+)
 
 
 class WindowControlsOverlay(QWidget):
     """Floating top-right window caption pill, hidden until hovered."""
 
+    auto_slideshow_clicked = pyqtSignal()
+    slideshow_clicked = pyqtSignal()
     stay_on_top_clicked = pyqtSignal()
     minimize_clicked = pyqtSignal()
     maximize_clicked = pyqtSignal()
@@ -67,14 +76,18 @@ class WindowControlsOverlay(QWidget):
         self.setMouseTracking(True)
 
         self._show_stay_on_top = bool(show_stay_on_top)
-        button_order = _BUTTON_ORDER_4 if self._show_stay_on_top else _BUTTON_ORDER_3
-        pill_width = _PILL_WIDTH_4 if self._show_stay_on_top else _PILL_WIDTH_3
+        button_order = _BUTTON_ORDER_6 if self._show_stay_on_top else _BUTTON_ORDER_5
+        pill_width = _PILL_WIDTH_6 if self._show_stay_on_top else _PILL_WIDTH_5
         self.setFixedSize(pill_width, _PILL_HEIGHT)
 
         self._hovered: str | None = None
         self._pressed: str | None = None
         self._is_maximized = False
         self._is_stay_on_top = False
+        self._is_auto_slideshow = False
+        self._auto_slideshow_status = ""
+        self._is_slideshow = False
+        self._is_slideshow_pinned = False
         self._is_concealing = False
 
         self._button_rects = self._compute_button_rects(button_order, pill_width)
@@ -96,6 +109,48 @@ class WindowControlsOverlay(QWidget):
             rects[name] = QRectF(x, _PILL_PAD_Y, btn_w, btn_h)
             x += btn_w + _BTN_GAP
         return rects
+
+    @property
+    def is_auto_slideshow_state(self) -> bool:
+        return self._is_auto_slideshow
+
+    def set_auto_slideshow_state(
+        self, is_enabled: bool, status_text: str = ""
+    ) -> None:
+        is_enabled = bool(is_enabled)
+        status_text = status_text if is_enabled else ""
+        if (
+            self._is_auto_slideshow == is_enabled
+            and self._auto_slideshow_status == status_text
+        ):
+            return
+        self._is_auto_slideshow = is_enabled
+        self._auto_slideshow_status = status_text
+        if self._hovered == "auto_slideshow":
+            self._update_tooltip("auto_slideshow")
+        self.update()
+
+    @property
+    def is_slideshow_state(self) -> bool:
+        return self._is_slideshow
+
+    @property
+    def is_slideshow_pinned_state(self) -> bool:
+        return self._is_slideshow_pinned
+
+    def set_slideshow_state(self, is_slideshow: bool, is_pinned: bool = False) -> None:
+        is_slideshow = bool(is_slideshow)
+        is_pinned = bool(is_pinned) and is_slideshow
+        if (
+            self._is_slideshow == is_slideshow
+            and self._is_slideshow_pinned == is_pinned
+        ):
+            return
+        self._is_slideshow = is_slideshow
+        self._is_slideshow_pinned = is_pinned
+        if self._hovered == "slideshow":
+            self._update_tooltip("slideshow")
+        self.update()
 
     @property
     def is_stay_on_top_state(self) -> bool:
@@ -190,7 +245,37 @@ class WindowControlsOverlay(QWidget):
         return None
 
     def _update_tooltip(self, name: str | None) -> None:
-        if name == "stay_on_top":
+        if name == "auto_slideshow":
+            if self._is_auto_slideshow:
+                if self._auto_slideshow_status:
+                    self.setToolTip(
+                        f"{translate('Window Controls', 'Random Slideshow On')}"
+                        f" ({self._auto_slideshow_status}) (Alt+CapsLock)"
+                    )
+                else:
+                    self.setToolTip(
+                        translate(
+                            "Window Controls", "Random Slideshow On (Alt+CapsLock)"
+                        )
+                    )
+            else:
+                self.setToolTip(
+                    translate("Window Controls", "Random Slideshow (Alt+CapsLock)")
+                )
+        elif name == "slideshow":
+            if self._is_slideshow_pinned:
+                self.setToolTip(
+                    translate("Window Controls", "Slideshow Mode (Pinned) (Alt+3)")
+                )
+            elif self._is_slideshow:
+                self.setToolTip(
+                    translate("Window Controls", "Exit Slideshow Mode (Alt+3)")
+                )
+            else:
+                self.setToolTip(
+                    translate("Window Controls", "Slideshow Mode (Alt+3)")
+                )
+        elif name == "stay_on_top":
             self.setToolTip(translate("Window Controls", "Stay on Top"))
         elif name == "minimize":
             self.setToolTip(translate("Window Controls", "Minimize"))
@@ -241,7 +326,11 @@ class WindowControlsOverlay(QWidget):
         self.update()
 
         if target is not None and target == pressed:
-            if target == "stay_on_top":
+            if target == "auto_slideshow":
+                self.auto_slideshow_clicked.emit()
+            elif target == "slideshow":
+                self.slideshow_clicked.emit()
+            elif target == "stay_on_top":
                 self.stay_on_top_clicked.emit()
             elif target == "minimize":
                 self.minimize_clicked.emit()
@@ -304,13 +393,23 @@ class WindowControlsOverlay(QWidget):
         is_pressed: bool,
     ) -> None:
         is_pinned = name == "stay_on_top" and self._is_stay_on_top
-        if is_hovered or is_pressed or is_pinned:
+        is_auto_on = name == "auto_slideshow" and self._is_auto_slideshow
+        is_slideshow_on = name == "slideshow" and self._is_slideshow
+        is_slideshow_locked = is_slideshow_on and self._is_slideshow_pinned
+        is_active = is_pinned or is_slideshow_on or is_auto_on
+        if is_hovered or is_pressed or is_active:
             btn_path = QPainterPath()
             r = rect.height() / 2.0
             btn_path.addRoundedRect(rect, r, r)
             if name == "close":
                 color = QColor(220, 52, 66, 240 if is_pressed else 218)
-            elif is_pinned:
+            elif is_auto_on:
+                alpha = 160 if is_pressed else (128 if is_hovered else 92)
+                color = QColor(52, 211, 153, alpha)
+            elif is_slideshow_locked:
+                alpha = 160 if is_pressed else (128 if is_hovered else 92)
+                color = QColor(251, 191, 36, alpha)
+            elif is_active:
                 alpha = 152 if is_pressed else (120 if is_hovered else 84)
                 color = QColor(96, 165, 250, alpha)
             else:
@@ -319,8 +418,8 @@ class WindowControlsOverlay(QWidget):
 
         icon_alpha = (
             250
-            if (is_hovered or is_pressed or is_pinned)
-            else (190 if name == "stay_on_top" else 208)
+            if (is_hovered or is_pressed or is_active)
+            else (190 if name in ("stay_on_top", "slideshow", "auto_slideshow") else 208)
         )
         pen = QPen(QColor(246, 248, 252, icon_alpha), 1.5)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
@@ -331,7 +430,13 @@ class WindowControlsOverlay(QWidget):
         cx = rect.center().x()
         cy = rect.center().y()
 
-        if name == "stay_on_top":
+        if name == "auto_slideshow":
+            self._paint_auto_slideshow_icon(painter, cx, cy, is_auto_on, icon_alpha)
+        elif name == "slideshow":
+            self._paint_slideshow_icon(
+                painter, cx, cy, is_slideshow_on, is_slideshow_locked, icon_alpha
+            )
+        elif name == "stay_on_top":
             self._paint_pin_icon(painter, cx, cy, is_pinned, icon_alpha)
         elif name == "minimize":
             painter.drawLine(QPointF(cx - 5.0, cy + 0.5), QPointF(cx + 5.0, cy + 0.5))
@@ -380,4 +485,70 @@ class WindowControlsOverlay(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(head)
         painter.drawLine(QPointF(0.0, 0.8), QPointF(0.0, 5.2))
+        painter.restore()
+
+    @staticmethod
+    def _paint_slideshow_icon(
+        painter: QPainter,
+        cx: float,
+        cy: float,
+        is_active: bool,
+        is_locked: bool,
+        alpha: int,
+    ) -> None:
+        painter.save()
+        painter.translate(cx, cy)
+
+        # Clean slide screen frame + subtle stand line
+        screen = QRectF(-5.4, -4.5, 10.8, 7.6)
+        painter.drawRoundedRect(screen, 1.6, 1.6)
+        painter.drawLine(QPointF(-2.6, 4.7), QPointF(2.6, 4.7))
+
+        if is_locked:
+            # Two crisp bars inside frame to signal pinned/looping slide
+            painter.drawLine(QPointF(-1.5, -2.2), QPointF(-1.5, 0.8))
+            painter.drawLine(QPointF(1.5, -2.2), QPointF(1.5, 0.8))
+        else:
+            # Centered play triangle inside the frame
+            tri = QPainterPath()
+            tri.moveTo(-1.4, -2.4)
+            tri.lineTo(2.4, -0.7)
+            tri.lineTo(-1.4, 1.0)
+            tri.closeSubpath()
+            if is_active:
+                painter.setBrush(QColor(246, 248, 252, alpha))
+                painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawPath(tri)
+
+        painter.restore()
+
+    @staticmethod
+    def _paint_auto_slideshow_icon(
+        painter: QPainter,
+        cx: float,
+        cy: float,
+        is_active: bool,
+        alpha: int,
+    ) -> None:
+        painter.save()
+        painter.translate(cx, cy)
+
+        # Twin opposing cycle arcs representing alternating slideshow <-> grid view
+        arc_rect = QRectF(-4.8, -4.8, 9.6, 9.6)
+        painter.drawArc(arc_rect, 25 * 16, 130 * 16)
+        painter.drawArc(arc_rect, 205 * 16, 130 * 16)
+
+        # Top-right arrowhead (clockwise)
+        painter.drawLine(QPointF(4.4, -2.0), QPointF(2.2, -2.3))
+        painter.drawLine(QPointF(4.4, -2.0), QPointF(4.8, -4.2))
+
+        # Bottom-left arrowhead (clockwise)
+        painter.drawLine(QPointF(-4.4, 2.0), QPointF(-2.2, 2.3))
+        painter.drawLine(QPointF(-4.4, 2.0), QPointF(-4.8, 4.2))
+
+        if is_active:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(246, 248, 252, alpha))
+            painter.drawEllipse(QPointF(0.0, 0.0), 1.7, 1.7)
+
         painter.restore()

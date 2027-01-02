@@ -766,7 +766,7 @@ class TestStreamCacheSettingsDialog:
         dialog = make_dialog()
 
         assert dialog.widget("streaming/cache_enabled").isChecked()
-        assert dialog.widget("streaming/cache_retention_days").value() == 30
+        assert dialog.widget("streaming/cache_retention_days").value() == 0
         assert dialog.widget("streaming/cache_retention_days").isEnabled()
         assert dialog.widget("streaming/cache_dir").isEnabled()
 

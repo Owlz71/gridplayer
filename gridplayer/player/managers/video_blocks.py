@@ -321,6 +321,15 @@ class VideoBlocksManager(ManagerBase):
             self._refresh_synced_view()
 
     def cmd_all_play_pause(self):
+        if getattr(self._ctx, "is_slideshow_mode", False):
+            blocks = self._ctx.commands.slideshow_videos()
+            is_at_least_one_unpaused = any(
+                not vb.video_params.is_paused for vb in blocks
+            )
+            for vb in blocks:
+                vb.set_pause(is_at_least_one_unpaused)
+            return
+
         is_at_least_one_unpaused = bool(self._ctx.video_blocks.unpaused)
 
         if is_at_least_one_unpaused:
@@ -329,6 +338,11 @@ class VideoBlocksManager(ManagerBase):
             self.set_pause.emit(False)
 
     def cmd_all_play(self):
+        if getattr(self._ctx, "is_slideshow_mode", False):
+            for vb in self._ctx.commands.slideshow_videos():
+                vb.set_pause(False)
+            return
+
         self.set_pause.emit(False)
 
     def cmd_all_pause(self):
@@ -624,8 +638,9 @@ class VideoBlocksManager(ManagerBase):
         if not self._ctx.is_pause_sync:
             return
 
-        is_kept_paused = getattr(self._ctx, "is_single_mode", False) and getattr(
-            self._ctx, "is_pause_background_videos", False
+        is_kept_paused = getattr(self._ctx, "is_slideshow_mode", False) or (
+            getattr(self._ctx, "is_single_mode", False)
+            and getattr(self._ctx, "is_pause_background_videos", False)
         )
 
         for vb in self._ctx.video_blocks:
@@ -688,6 +703,12 @@ class VideoBlocksManager(ManagerBase):
 
         for vb in self._ctx.video_blocks:
             vb.sponsorblock.apply_settings()
+
+    def apply_global_volume(self, *_):
+        """Re-apply effective volume on every video after master volume changes."""
+
+        for vb in self._ctx.video_blocks:
+            vb.audio.apply_global_volume()
 
     def is_any_videos_initialized(self):
         return bool(self._ctx.video_blocks.initialized)

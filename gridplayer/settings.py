@@ -101,6 +101,7 @@ _default_settings = {
     "player/stay_on_top": True,
     "player/frameless_window": True,
     "player/last_window_geometry": "",
+    "player/global_volume": 1.0,
     "player/start_maximized": False,
     "player/start_fullscreen": False,
     # the icon in the tray (the menu bar on macOS), and what goes there
@@ -119,7 +120,7 @@ _default_settings = {
     "player/grid_templates": OwnGridTemplates(),
     "player/recent_list_enabled": True,
     "player/recent_list_max_size": 10,
-    "player/reopen_last_playlist": False,
+    "player/reopen_last_playlist": True,
     "player/list_max_mb": 512,
     # empty means the screenshots folder in the app data folder, worked out
     # when a screenshot is taken so it follows a portable or moved data dir
@@ -295,7 +296,7 @@ _default_settings = {
     # replay manually downloaded non-live streams from disk next time with zero traffic;
     # retention is measured from the last time a cached stream was played (0 = forever)
     "streaming/cache_enabled": True,
-    "streaming/cache_retention_days": 30,
+    "streaming/cache_retention_days": 0,
     "streaming/cache_dir": "",
     # automatically detect copied video stream URLs on the clipboard and open in a new cell
     "streaming/clipboard_watch": True,
@@ -341,6 +342,10 @@ _default_settings = {
     "recent_list_playlists": RecentListPlaylists(),
     # the playlist file open when the player was last closed, empty for none
     "last_playlist": "",
+    # home library view layout & full-random slideshow persistence
+    "library/fixed_cols": 0,
+    "library/card_width": 240,
+    "library/slideshow_state": "",
 }
 
 # Every package carries libmpv. Without it, from source, VLC stands in.

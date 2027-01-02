@@ -5,14 +5,18 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import sys
+from pathlib import Path
 
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 
+from gridplayer.params.extensions import SUPPORTED_VIDEO_EXT
 from gridplayer.player.managers.base import ManagerBase
 from gridplayer.settings import Settings
 from gridplayer.utils.qt import is_modal_open
 from gridplayer.utils.stream_url import extract_video_stream_urls
+
+_VIDEO_SUFFIXES = frozenset(f".{ext.lower()}" for ext in SUPPORTED_VIDEO_EXT)
 
 # Defer reading briefly after a clipboard update: on Windows the copying app
 # (or Clipboard History) may still hold OpenClipboard for tens of milliseconds.
@@ -35,6 +39,33 @@ def _clipboard_sequence_number() -> int | None:
         return int(ctypes.windll.user32.GetClipboardSequenceNumber())
     except (AttributeError, OSError):
         return None
+
+
+def _read_clipboard_media(clipboard) -> tuple[str, list[str]]:
+    """Read clipboard text and any copied local video file paths (e.g. from Telegram)."""
+
+    local_videos: list[str] = []
+    seen_files: set[str] = set()
+    mime = clipboard.mimeData()
+    if mime is not None and mime.hasUrls():
+        for url in mime.urls():
+            if not url.isLocalFile():
+                continue
+            local_path = url.toLocalFile()
+            if not local_path:
+                continue
+            path = Path(local_path)
+            if path.suffix.lower() not in _VIDEO_SUFFIXES or not path.is_file():
+                continue
+            norm = str(path)
+            if norm not in seen_files:
+                seen_files.add(norm)
+                local_videos.append(norm)
+
+    if local_videos:
+        return "", local_videos
+
+    return _read_clipboard_text(clipboard), []
 
 
 def _read_clipboard_text(clipboard) -> str:
@@ -119,7 +150,8 @@ class ClipboardWatchManager(ManagerBase):
     def _snapshot_clipboard(self, clipboard) -> None:
         self._last_seq = _clipboard_sequence_number()
         self._pending_seq = None
-        self._last_seen_text = _read_clipboard_text(clipboard)
+        text, local_videos = _read_clipboard_media(clipboard)
+        self._last_seen_text = "\n".join(local_videos) if local_videos else text
 
     def _poll_clipboard(self) -> None:
         if not self._is_enabled:
@@ -168,8 +200,8 @@ class ClipboardWatchManager(ManagerBase):
             self._pending_seq = None
             return
 
-        text = _read_clipboard_text(clipboard)
-        if not text:
+        text, local_videos = _read_clipboard_media(clipboard)
+        if not text and not local_videos:
             if self._read_retries < _MAX_READ_RETRIES:
                 self._read_retries += 1
                 self._read_timer.start(_RETRY_DELAY_MS)
@@ -180,15 +212,24 @@ class ClipboardWatchManager(ManagerBase):
             self._pending_seq = None
             return
 
-        # On OSes without a sequence counter, deduplicate by text
-        if seq is None and text == self._last_seen_text:
+        dedup_key = "\n".join(local_videos) if local_videos else text
+
+        # On OSes without a sequence counter, deduplicate by content
+        if seq is None and dedup_key == self._last_seen_text:
             self._pending_seq = None
             return
 
         if seq is not None:
             self._last_seq = seq
         self._pending_seq = None
-        self._last_seen_text = text
+        self._last_seen_text = dedup_key
+
+        if local_videos:
+            self._log.info(
+                f"Auto-adding {len(local_videos)} local video file(s) from clipboard"
+            )
+            self._ctx.commands.add_media_at_start(local_videos)
+            return
 
         urls = extract_video_stream_urls(text)
         if not urls:

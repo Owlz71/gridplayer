@@ -176,6 +176,7 @@ class GLGridSurface(QOpenGLWidget):
         self._surfaces: list[GLVideoSurface] = []
         # where they were, the last time it was worked out: see placed_surfaces
         self._placed: list[tuple[GLVideoSurface, QPoint, QRect]] | None = None
+        self._repaint_pending = False
 
         self._blitter: QOpenGLTextureBlitter | None = None
         self._gl = None
@@ -214,7 +215,15 @@ class GLGridSurface(QOpenGLWidget):
             widget = widget.parentWidget()
 
     def surfaces_moved(self) -> None:
+        if self._placed is None and self._repaint_pending:
+            return
         self._placed = None
+        self.request_repaint()
+
+    def request_repaint(self) -> None:
+        if self._repaint_pending:
+            return
+        self._repaint_pending = True
         self.update()
 
     def eventFilter(self, watched, event) -> bool:
@@ -258,6 +267,7 @@ class GLGridSurface(QOpenGLWidget):
         self.doneCurrent()
 
     def paintGL(self) -> None:
+        self._repaint_pending = False
         gl = self._gl
         if gl is None:
             # no pictures, the window as it would be with none
@@ -456,7 +466,7 @@ class GLVideoSurface(VideoSurfaceView, QWidget):
     # frame, only what the grid surface draws under it.
     def update(self, *_args) -> None:
         if self._grid is not None and not sip.isdeleted(self._grid):
-            self._grid.update()
+            self._grid.request_repaint()
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -494,7 +504,8 @@ class GLVideoSurface(VideoSurfaceView, QWidget):
 
         self._texture = texture
         self._frame_w, self._frame_h = width, height
-        self._join()
+        if self._grid is None:
+            self._join()
         self.update()
 
     def own_texture(self) -> None:

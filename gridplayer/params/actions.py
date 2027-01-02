@@ -1718,7 +1718,6 @@ ACTIONS = MappingProxyType(
         },
         "30% [ALL]": {
             "title": "30%",
-            "key": "Alt+3",
             "icon": "empty",
             "func": ("all", "seek_percent", 0.3),
             "show_if": "is_any_videos_seekable",
@@ -3359,6 +3358,55 @@ ACTIONS = MappingProxyType(
             "check_if": "is_overlay_hide_on_timeout",
         },
         # Program
+        "Random Slideshow Mode": {
+            "title": translate("Actions", "Random Slideshow Mode"),
+            "keys": ["Alt+CapsLock", "Global:Alt+CapsLock"],
+            "icon": "grid-fit",
+            "func": "toggle_auto_slideshow",
+            "check_if": "is_auto_slideshow_mode",
+            "enable_if": "is_videos",
+        },
+        "Slideshow Mode": {
+            "title": translate("Actions", "Slideshow Mode"),
+            "keys": ["Alt+3", "Global:Alt+3"],
+            "icon": "grid-fit",
+            "func": "toggle_slideshow",
+            "check_if": "is_slideshow_mode",
+            "enable_if": "is_videos",
+        },
+        "Slideshow - Pin Current": {
+            "title": (
+                translate("Actions", "Pin Slideshow"),
+                translate("Actions", "Unpin Slideshow"),
+            ),
+            "keys": ["Alt+F", "Global:Alt+F"],
+            "icon": ("grid-tile-front", "grid-tile-front"),
+            "toggle": "is_slideshow_pinned",
+            "show_if": "is_slideshow_mode",
+            "func": "toggle_slideshow_pin",
+        },
+        "Slideshow - Previous": {
+            "title": translate("Actions", "Previous Slide"),
+            "key": "Alt+Left",
+            "shares_keys": True,
+            "icon": "empty",
+            "show_if": "is_slideshow_mode",
+            "func": "slideshow_previous",
+        },
+        "Slideshow - Next": {
+            "title": translate("Actions", "Next Slide"),
+            "key": "Alt+Right",
+            "shares_keys": True,
+            "icon": "empty",
+            "show_if": "is_slideshow_mode",
+            "func": "slideshow_next",
+        },
+        "Slideshow - Delete Video": {
+            "title": translate("Actions", "Delete Video"),
+            "icon": "trash",
+            "show_if": "is_slideshow_active_deletable",
+            "func": "delete_active_file",
+        },
         "Stay on Top": {
             "title": translate("Actions", "Stay on Top"),
             "icon": "grid-tile-front",

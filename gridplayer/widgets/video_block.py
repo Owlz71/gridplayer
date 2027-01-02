@@ -389,6 +389,7 @@ class VideoBlock(QWidget):
             (video_driver.picture_shown, self._picture_shown),
             (video_driver.view_followed, self.view.remember_followed),
             (video_driver.picture_shape_changed, self._picture_shape_changed),
+            (video_driver.tracks_changed, self._on_media_tracks_changed),
             (video_driver.tracks_changed, self.audio.tracks_changed),
             (video_driver.tracks_changed, self.subtitles.tracks_changed),
             (video_driver.chapters_changed, self.chapters.update),
@@ -2135,6 +2136,7 @@ class VideoBlock(QWidget):
                 is_audio_only=is_audio_only,
                 size=self.size_tuple,
                 video=self.video_params,
+                length=self._site_length_ms or None,
                 selected_audio_slave=self.audio.selected_slave_uri,
                 selected_subtitle_slaves=self.subtitles.selected_slave_uris,
                 stream_audio=stream_audio,
@@ -2249,6 +2251,15 @@ class VideoBlock(QWidget):
             self.info_change.emit(notice)
 
         self.video_driver.adjust_view()
+
+    def _on_media_tracks_changed(self):
+        """Sync live flag and progress bar if duration arrives after initial load."""
+        if not self.is_video_initialized:
+            return
+        was_live = self.is_live
+        self.is_live = self.video_driver.is_live
+        if was_live != self.is_live or self.video_driver.length > 0:
+            self.time_change.emit(self.time, self.video_driver.length)
 
     def _picture_shape_changed(self, shape: float):
         if shape == self.picture_shape:
@@ -2715,7 +2726,7 @@ class VideoBlock(QWidget):
             return
 
         if not self.is_video_initialized:
-            if not paused:
+            if not paused and self.is_stopped:
                 self._load_and_play()
             return
 

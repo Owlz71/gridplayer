@@ -12,6 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PyQt6 import sip
+from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QMessageBox
 
 from gridplayer.dialogs.messagebox import QCustomMessageBox
@@ -19,11 +20,16 @@ from gridplayer.params import env
 from gridplayer.params.static import DeleteMode
 from gridplayer.player.managers.base import ManagerBase
 from gridplayer.settings import Settings
+from gridplayer.utils import stream_cache
 from gridplayer.utils.bookmarks import file_key
 from gridplayer.utils.list_files import is_list_path
 from gridplayer.utils.list_refresh import with_removed
+from gridplayer.utils.misc import is_url
 from gridplayer.utils.qt import translate
 from gridplayer.utils.trash import move_to_trash
+
+_TRASH_RETRY_INTERVAL_MS = 100
+_TRASH_MAX_ATTEMPTS = 25
 
 
 class DeleteFileManager(ManagerBase):
@@ -37,21 +43,55 @@ class DeleteFileManager(ManagerBase):
     def commands(self):
         return {
             "is_active_deletable": self.is_active_deletable,
+            "is_slideshow_active_deletable": self.is_slideshow_active_deletable,
             "delete_active_file": self.cmd_delete_active_file,
         }
 
+    def is_slideshow_active_deletable(self) -> bool:
+        return bool(
+            getattr(self._ctx, "is_slideshow_mode", False)
+            and self.is_active_deletable()
+        )
+
+    def _cached_entry_for(self, block) -> Path | None:
+        params = block.video_params
+        if params is None:
+            return None
+        if block.is_local_file:
+            path = params.uri
+            if isinstance(path, Path):
+                try:
+                    cache_root = stream_cache.stream_cache_dir().resolve()
+                    parent = path.resolve().parent
+                    if (
+                        parent.parent == cache_root
+                        and (parent / "meta.json").is_file()
+                    ):
+                        return parent
+                except OSError:
+                    pass
+            return None
+        uri = str(params.uri)
+        if not is_url(uri):
+            return None
+        cached = stream_cache.lookup(uri)
+        if cached is not None and cached.video_path.parent.is_dir():
+            return cached.video_path.parent
+        return None
+
     def is_active_deletable(self) -> bool:
-        """Whether the active cell has a video file of its own to delete:
-        not a link, and not a list file or a folder it reads, or failed
-        to."""
+        """Whether the active cell has a video file (or cached stream) to delete."""
 
         if self._is_deleting:
             return False
 
         block = self._ctx.active_block
 
-        if block is None or block.video_params is None or not block.is_local_file:
+        if block is None or block.video_params is None:
             return False
+
+        if not block.is_local_file:
+            return self._cached_entry_for(block) is not None
 
         params = block.video_params
 
@@ -61,7 +101,13 @@ class DeleteFileManager(ManagerBase):
         if not self.is_active_deletable():
             return
 
-        path = self._ctx.active_block.video_params.uri
+        active = self._ctx.active_block
+        cache_dir = self._cached_entry_for(active)
+        if cache_dir is not None:
+            self._delete_cached_stream(active, cache_dir)
+            return
+
+        path = active.video_params.uri
 
         # gone, or on a drive unplugged: nothing done with it, not even
         # taken off its lists
@@ -75,10 +121,15 @@ class DeleteFileManager(ManagerBase):
             return
 
         settings = Settings()
-        is_permanent = settings.get("player/delete_mode") == DeleteMode.PERMANENT
+        in_slideshow = bool(getattr(self._ctx, "is_slideshow_mode", False))
+        is_permanent = (
+            False
+            if in_slideshow
+            else settings.get("player/delete_mode") == DeleteMode.PERMANENT
+        )
 
-        if settings.get("player/ask_before_delete") and not self._is_confirmed(
-            path, is_permanent
+        if (in_slideshow or settings.get("player/ask_before_delete")) and (
+            not self._is_confirmed(path, is_permanent)
         ):
             return
 
@@ -101,6 +152,37 @@ class DeleteFileManager(ManagerBase):
 
         self._is_deleting = True
         self._delete(path, is_permanent, deleted)
+
+    def _delete_cached_stream(self, block, cache_dir: Path) -> None:
+        title = getattr(block, "title", None) or cache_dir.name
+        confirmed = QCustomMessageBox.confirm(
+            self.parent(),
+            translate("Delete File", "Delete Video"),
+            translate("Delete File", "Delete {NAME}?").format(NAME=title),
+            translate("Delete File", "Delete"),
+            info=_goes_to_trash_txt(),
+        )
+        if not confirmed:
+            return
+
+        block.release_player()
+
+        def _done(is_gone: bool) -> None:
+            self._is_deleting = False
+            if is_gone:
+                if not sip.isdeleted(block):
+                    block.navigation.go_on_from_deleted()
+                return
+            QCustomMessageBox.critical(
+                self.parent(),
+                translate("Delete File", "Delete Video"),
+                _not_moved_txt(title),
+            )
+            if not sip.isdeleted(block):
+                block.reload()
+
+        self._is_deleting = True
+        self._trash_with_retry(cache_dir, _done)
 
     def _cells_of(self, path: Path) -> list:
         """The cells with the file open: as their own, or as the file a
@@ -198,7 +280,37 @@ class DeleteFileManager(ManagerBase):
             else:
                 done(self._delete_permanently(path))
 
-        move_to_trash(path, trashed)
+        self._trash_with_retry(path, trashed)
+
+    def _trash_with_retry(
+        self,
+        target: Path,
+        done: Callable[[bool], None],
+        *,
+        attempt: int = 1,
+    ) -> None:
+        """Move `target` to the Recycle Bin, retrying briefly while async mpv
+        teardown finishes releasing the file handle on Windows."""
+
+        if not self._is_there(target):
+            done(True)
+            return
+
+        def _on_attempt(is_moved: bool) -> None:
+            if is_moved or not self._is_there(target):
+                done(True)
+                return
+
+            if env.IS_WINDOWS and attempt < _TRASH_MAX_ATTEMPTS:
+                QTimer.singleShot(
+                    _TRASH_RETRY_INTERVAL_MS,
+                    lambda: self._trash_with_retry(target, done, attempt=attempt + 1),
+                )
+                return
+
+            done(False)
+
+        move_to_trash(target, _on_attempt)
 
     def _is_permanent_confirmed(self, path: Path) -> bool:
         return QCustomMessageBox.confirm(

@@ -168,6 +168,7 @@ SECTIONS = MappingProxyType(
         "video_active": [
             "Play / Pause",
             "Stop",
+            "Slideshow - Delete Video",
             "---",
             (
                 "Cell Size",
@@ -892,6 +893,9 @@ SECTIONS = MappingProxyType(
             "Settings",
             "About",
             "---",
+            "Random Slideshow Mode",
+            "Slideshow Mode",
+            "Slideshow - Pin Current",
             "Stay on Top",
             "Borderless Window",
             "Fullscreen",

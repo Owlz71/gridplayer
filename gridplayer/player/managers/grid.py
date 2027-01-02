@@ -67,6 +67,7 @@ from gridplayer.utils.layout.strip import (
 from gridplayer.utils.qt import count_txt, topmost, translate
 from gridplayer.widgets.empty_cell import EmptyCell
 from gridplayer.widgets.held_place import HeldPlace
+from gridplayer.widgets.library_view import LibraryView
 
 # how many changes of the grid can be undone
 UNDO_LIMIT = 50
@@ -350,16 +351,27 @@ class GridManager(ManagerBase):
         self._stacked: list = []
         self._cut: set = set()
 
-        self._info_label = EmptyCell(
-            message=translate("Main Window", "Drag and drop media files or URLs here"),
-            parent=self.parent(),
-        )
+        self._info_label = LibraryView(parent=self.parent())
+        self._info_label.video_open_requested.connect(self._open_library_video)
+        self._info_label.playlist_open_requested.connect(self._open_library_playlist)
+        self._info_label.random_all_requested.connect(self._start_library_random_all)
         # in the Fixed Strip, the place of the video shown big
         self._held_place = HeldPlace(parent=self.parent())
         self._held_place.hide()
 
     def init(self):
         self.layout_changed.emit()
+
+    def _open_library_video(self, uri) -> None:
+        self._ctx.commands.add_media([uri])
+
+    def _open_library_playlist(self, path) -> None:
+        self._ctx.commands.load_playlist_file(path)
+
+    def _start_library_random_all(self, entries: list) -> None:
+        if not entries:
+            return
+        self._ctx.commands.start_library_random(entries)
 
     # --- commands / public queries ---
 
@@ -862,6 +874,7 @@ class GridManager(ManagerBase):
 
         if (
             self._ctx.is_single_mode
+            or getattr(self._ctx, "is_slideshow_mode", False)
             or self._is_free
             or self._mode == GridMode.AUTO_SHAPES
         ):
@@ -3148,6 +3161,34 @@ class GridManager(ManagerBase):
         self._sync_visibility([widget for widget, _box in self._grid.placed()])
         self._sync_cell_sizable()
 
+    def on_slideshow_changed(self):
+        parent = self.parent()
+        was_enabled = parent.updatesEnabled() if parent is not None else False
+        if parent is not None and was_enabled:
+            parent.setUpdatesEnabled(False)
+        try:
+            if not getattr(self._ctx, "is_slideshow_mode", False):
+                self.layout_changed.emit()
+                return
+
+            self._info_label.hide()
+            for empty in self._empty_cells:
+                empty.hide()
+            self._held_place.hide()
+
+            blocks = self._ctx.commands.slideshow_videos()
+            self._grid.set_widgets(blocks)
+            self._grid.set_place(self._place_slideshow)
+            self._grid.activate()
+            self._sync_visibility([widget for widget, _box in self._grid.placed()])
+            self._sync_cell_sizable()
+        finally:
+            if parent is not None and was_enabled:
+                parent.setUpdatesEnabled(True)
+
+    def _place_slideshow(self, width, height):
+        return self._ctx.commands.place_slideshow(width, height)
+
     def strip_held_video_at(self, global_pos):
         """The video shown big, where its place held in the Fixed Strip is
         at this point on the screen."""
@@ -3173,7 +3214,11 @@ class GridManager(ManagerBase):
     def reload_video_grid(self):
         # Count-changed fires before single mode exits. Skip until the grid
         # is rebuilt with every cell visible.
-        if self._reloading or self._ctx.is_single_mode:
+        if (
+            self._reloading
+            or self._ctx.is_single_mode
+            or getattr(self._ctx, "is_slideshow_mode", False)
+        ):
             return
         self._reloading = True
         try:
@@ -3189,6 +3234,10 @@ class GridManager(ManagerBase):
         if self._ctx.is_single_mode:
             if self._strip_videos() is not None:
                 self._grid.invalidate()
+            return
+
+        if getattr(self._ctx, "is_slideshow_mode", False):
+            self._grid.invalidate()
             return
 
         if self._is_free:
@@ -3265,7 +3314,7 @@ class GridManager(ManagerBase):
         return self._flow_cells()
 
     def _render_video_grid(self):
-        if self._ctx.is_single_mode:
+        if self._ctx.is_single_mode or getattr(self._ctx, "is_slideshow_mode", False):
             return
 
         with self.slow_ui_operation():

@@ -16,6 +16,7 @@ from gridplayer.player.managers.drag_n_drop import DragNDropManager
 from gridplayer.player.managers.duplicate import DuplicateManager
 from gridplayer.player.managers.free_tiles import FreeTilesManager
 from gridplayer.player.managers.global_hotkeys import GlobalHotkeysManager
+from gridplayer.player.managers.global_volume import GlobalVolumeManager
 from gridplayer.player.managers.grid import GridManager
 from gridplayer.player.managers.grid_edit import GridEditManager
 from gridplayer.player.managers.grid_lines import GridLinesManager
@@ -34,6 +35,7 @@ from gridplayer.player.managers.recent_list import RecentListManager
 from gridplayer.player.managers.screensaver import ScreensaverManager
 from gridplayer.player.managers.settings import SettingsManager
 from gridplayer.player.managers.single_mode import SingleModeManager
+from gridplayer.player.managers.slideshow import SlideshowManager
 from gridplayer.player.managers.snapshots import SnapshotsManager
 from gridplayer.player.managers.stream_proxy import StreamProxyManager
 from gridplayer.player.managers.tile_edit import TileEditManager
@@ -86,6 +88,7 @@ class Player(QWidget, ManagersManager):
             "pan": PanManager,
             "zoom_select": ZoomSelectManager,
             "single_mode": SingleModeManager,
+            "slideshow": SlideshowManager,
             "log": LogManager,
             "stream_proxy": StreamProxyManager,
             "add_videos": AddVideosManager,
@@ -96,6 +99,7 @@ class Player(QWidget, ManagersManager):
             "settings": SettingsManager,
             "actions": ActionsManager,
             "global_hotkeys": GlobalHotkeysManager,
+            "global_volume": GlobalVolumeManager,
             "menu": MenuManager,
             "media_session": MediaSessionManager,
             "tray": TrayManager,
@@ -158,6 +162,10 @@ class Player(QWidget, ManagersManager):
             "global_hotkeys": [
                 ("window_state.closing", "cleanup"),
             ],
+            "global_volume": [
+                ("global_volume_changed", "video_blocks.apply_global_volume"),
+                ("window_state.closing", "cleanup"),
+            ],
             "active_block": [
                 ("video_blocks.videos_removed", "forget_closed"),
                 ("video_blocks.video_count_changed", "update_active_under_mouse"),
@@ -172,6 +180,13 @@ class Player(QWidget, ManagersManager):
             "single_mode": [
                 ("mode_changed", "grid.on_single_mode_changed"),
                 ("video_blocks.video_count_changed", "set_video_count"),
+            ],
+            "slideshow": [
+                ("mode_changed", "grid.on_slideshow_changed"),
+                ("state_changed", "window_frame.sync_controls_state"),
+                ("video_blocks.video_count_changed", "on_video_count_changed"),
+                ("playlist.playlist_closed", "on_playlist_closed"),
+                ("window_state.closing", "cleanup"),
             ],
             "video_blocks": [
                 ("reload_all_closed", "video_driver.cleanup"),
@@ -364,6 +379,8 @@ class Player(QWidget, ManagersManager):
 
         # outer border resize and top-strip drag for frameless windows go first
         self.global_event_filters.append("window_frame")
+        # Ctrl+Alt global volume bar & wheel adjustment before mouse/wheel handlers
+        self.global_event_filters.append("global_volume")
         self.global_event_filters.append("mouse_hide")
         # takes a press on a line between cells before anything else would
         self.global_event_filters.append("grid_lines")
@@ -381,6 +398,7 @@ class Player(QWidget, ManagersManager):
             # the editors of the cells and tiles follow the player as it moves
             "grid_edit",
             "tile_edit",
+            "slideshow",
             "drag_n_drop",
             "active_block",
             "menu",
