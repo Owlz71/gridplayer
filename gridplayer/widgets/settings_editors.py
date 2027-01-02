@@ -28,6 +28,7 @@ from gridplayer.params.settings_fields.kinds import (
     KeymapField,
     LanguageField,
     PathField,
+    RangeSliderField,
     ResolverPatternsField,
     SettingField,
     SpinField,
@@ -53,6 +54,7 @@ from gridplayer.widgets.keymap_tree_view import KeymapEditor
 from gridplayer.widgets.language_list import LanguageList
 from gridplayer.widgets.resolver_patterns_list import ResolverPatternsList
 from gridplayer.widgets.settings_controls import (
+    RangeSlider,
     RoundedBox,
     SegmentedChoice,
     Switch,
@@ -619,6 +621,29 @@ class _KeymapEditor(Editor):
         self.widget.search(text)
 
 
+class _RangeSliderEditor(Editor):
+    spec: RangeSliderField
+    grows = True
+
+    def _make_widget(self):
+        return RangeSlider(
+            self.spec.minimum, self.spec.maximum, step=self.spec.step
+        )
+
+    @property
+    def changed(self):
+        return self.widget.range_changed
+
+    def set_value(self, value):
+        self.widget.set_value_str(str(value))
+
+    def value(self):
+        return self.widget.value_str()
+
+    def text_of(self, shown):
+        return self.widget.formatted_text()
+
+
 class _ResolverPatternsEditor(Editor):
     fills = True
 
@@ -645,6 +670,7 @@ EDITORS: dict[type[SettingField], type[Editor]] = {
     PathField: _PathEditor,
     SpinField: _SpinEditor,
     FloatSpinField: _FloatSpinEditor,
+    RangeSliderField: _RangeSliderEditor,
     CropField: _CropEditor,
     ColorField: _ColorEditor,
     LanguageField: _LanguageEditor,

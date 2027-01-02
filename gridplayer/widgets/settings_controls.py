@@ -2,8 +2,8 @@
 row of buttons for a choice short enough to show all of it, and buttons
 that stay pressed for some of a few."""
 
-from PyQt6.QtCore import QPoint, QRect, QRectF, QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPalette, QPixmap
+from PyQt6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QAbstractButton,
     QAbstractSpinBox,
@@ -116,6 +116,253 @@ def fit_fields(card: QWidget):
         palette = field.palette()
         palette.setColor(QPalette.ColorRole.Base, fill)
         field.setPalette(palette)
+
+
+def format_duration_seconds(seconds: int) -> str:
+    """Format seconds concisely for range slider labels (e.g. 20s, 1m 30s, 2m)."""
+    sec = max(0, int(seconds))
+    if sec < 60:
+        return f"{sec}s"
+    mins, rem = divmod(sec, 60)
+    if rem == 0:
+        return f"{mins}m"
+    return f"{mins}m {rem}s"
+
+
+def parse_range_str(
+    raw: str | object,
+    minimum: int,
+    maximum: int,
+    default: tuple[int, int],
+) -> tuple[int, int]:
+    """Parse a 'low-high' range string, clamping to [minimum, maximum]."""
+    low, high = default
+    if isinstance(raw, str):
+        parts = raw.strip().split("-", 1)
+        if len(parts) == 2:
+            try:
+                low = round(float(parts[0].strip()))
+                high = round(float(parts[1].strip()))
+            except ValueError:
+                low, high = default
+    low = max(minimum, min(maximum, low))
+    high = max(minimum, min(maximum, high))
+    if low > high:
+        low, high = high, low
+    return low, high
+
+
+class RangeSlider(QWidget):
+    """Dual-handle range progress bar for min..max duration settings."""
+
+    range_changed = pyqtSignal(str)
+
+    _HANDLE_R = 7.0
+    _TRACK_H = 5.0
+    _LABEL_WIDTH = 104
+    _GAP = 10
+
+    def __init__(
+        self,
+        minimum: int,
+        maximum: int,
+        step: int = 1,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self._min = int(minimum)
+        self._max = max(self._min + 1, int(maximum))
+        self._step = max(1, int(step))
+        self._low = self._min
+        self._high = self._max
+        self._active_handle: str | None = None  # "low" | "high" | None
+        self._hovered_handle: str | None = None
+
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        self.setMinimumWidth(240)
+        self.setFixedHeight(28)
+
+    def value_str(self) -> str:
+        return f"{self._low}-{self._high}"
+
+    def set_value_str(self, raw: str) -> None:
+        low, high = parse_range_str(
+            raw, self._min, self._max, (self._low, self._high)
+        )
+        if (low, high) != (self._low, self._high):
+            self._low, self._high = low, high
+            self.update()
+
+    def formatted_text(self) -> str:
+        return (
+            f"{format_duration_seconds(self._low)}"
+            f" - {format_duration_seconds(self._high)}"
+        )
+
+    def _track_bounds(self) -> tuple[float, float, float]:
+        left = self._HANDLE_R + 2.0
+        right = max(left + 20.0, self.width() - self._LABEL_WIDTH - self._GAP - self._HANDLE_R)
+        cy = self.height() / 2.0
+        return left, right, cy
+
+    def _val_to_x(self, val: int) -> float:
+        left, right, _ = self._track_bounds()
+        span = max(1, self._max - self._min)
+        ratio = (val - self._min) / float(span)
+        return left + ratio * (right - left)
+
+    def _x_to_val(self, x: float) -> int:
+        left, right, _ = self._track_bounds()
+        ratio = max(0.0, min(1.0, (x - left) / max(1.0, right - left)))
+        raw = self._min + ratio * (self._max - self._min)
+        snapped = self._min + round((raw - self._min) / self._step) * self._step
+        return int(max(self._min, min(self._max, snapped)))
+
+    def _pick_handle(self, pos: QPointF) -> str | None:
+        lx = self._val_to_x(self._low)
+        hx = self._val_to_x(self._high)
+        dl = abs(pos.x() - lx)
+        dh = abs(pos.x() - hx)
+        if dl <= dh:
+            if dl <= self._HANDLE_R + 6.0:
+                return "low"
+        elif dh <= self._HANDLE_R + 6.0:
+            return "high"
+        return None
+
+    def _set_handle_value(self, handle: str, val: int) -> None:
+        old = (self._low, self._high)
+        if handle == "low":
+            self._low = max(self._min, min(val, self._high))
+        else:
+            self._high = min(self._max, max(val, self._low))
+        if (self._low, self._high) != old:
+            self.update()
+            self.range_changed.emit(self.value_str())
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            pos = event.position()
+            _left, right, _ = self._track_bounds()
+            if pos.x() <= right + self._HANDLE_R + 4.0:
+                lx = self._val_to_x(self._low)
+                hx = self._val_to_x(self._high)
+                if abs(pos.x() - lx) < abs(pos.x() - hx):
+                    self._active_handle = "low"
+                elif abs(pos.x() - hx) < abs(pos.x() - lx):
+                    self._active_handle = "high"
+                else:
+                    self._active_handle = "low" if pos.x() < lx else "high"
+                self._set_handle_value(self._active_handle, self._x_to_val(pos.x()))
+                self.update()
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        pos = event.position()
+        if self._active_handle is not None:
+            self._set_handle_value(self._active_handle, self._x_to_val(pos.x()))
+            event.accept()
+            return
+        hit = self._pick_handle(pos)
+        if hit != self._hovered_handle:
+            self._hovered_handle = hit
+            self.setCursor(
+                Qt.CursorShape.PointingHandCursor
+                if hit is not None
+                else Qt.CursorShape.ArrowCursor
+            )
+            self.update()
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._active_handle:
+            self._active_handle = None
+            self.update()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def leaveEvent(self, event):
+        if self._hovered_handle is not None:
+            self._hovered_handle = None
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self.update()
+        super().leaveEvent(event)
+
+    def wheelEvent(self, event):
+        delta = event.angleDelta().y()
+        if delta == 0:
+            super().wheelEvent(event)
+            return
+        pos = event.position()
+        lx = self._val_to_x(self._low)
+        hx = self._val_to_x(self._high)
+        handle = "low" if abs(pos.x() - lx) <= abs(pos.x() - hx) else "high"
+        step = self._step if delta > 0 else -self._step
+        current = self._low if handle == "low" else self._high
+        self._set_handle_value(handle, current + step)
+        event.accept()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        if not self.isEnabled():
+            painter.setOpacity(DISABLED_OPACITY)
+
+        left, right, cy = self._track_bounds()
+        lx = self._val_to_x(self._low)
+        hx = self._val_to_x(self._high)
+
+        # Base track
+        track_color = theme_color(self, "text")
+        track_color.setAlpha(48 if _is_dark(self) else 36)
+        track_rect = QRectF(
+            left, cy - self._TRACK_H / 2.0, right - left, self._TRACK_H
+        )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(track_color)
+        painter.drawRoundedRect(
+            track_rect, self._TRACK_H / 2.0, self._TRACK_H / 2.0
+        )
+
+        # Active selected interval bar
+        accent = theme_color(self, "highlight")
+        if accent.lightness() < 80 and _is_dark(self):
+            accent = QColor(96, 165, 250)
+        sel_rect = QRectF(
+            lx, cy - self._TRACK_H / 2.0, max(2.0, hx - lx), self._TRACK_H
+        )
+        painter.setBrush(accent)
+        painter.drawRoundedRect(sel_rect, self._TRACK_H / 2.0, self._TRACK_H / 2.0)
+
+        # Left and right circular handles
+        for name, x in (("low", lx), ("high", hx)):
+            is_hot = self._active_handle == name or self._hovered_handle == name
+            r = self._HANDLE_R + (1.0 if is_hot else 0.0)
+            painter.setPen(QPen(accent, 2.0))
+            painter.setBrush(theme_color(self, "base"))
+            painter.drawEllipse(QPointF(x, cy), r, r)
+
+        # Formatted duration interval readout on the right
+        text_rect = QRectF(
+            right + self._HANDLE_R + self._GAP,
+            0.0,
+            max(40.0, self.width() - (right + self._HANDLE_R + self._GAP)),
+            float(self.height()),
+        )
+        painter.setPen(theme_color(self, "text"))
+        painter.drawText(
+            text_rect,
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+            self.formatted_text(),
+        )
 
 
 class RoundedBox(QWidget):

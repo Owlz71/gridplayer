@@ -128,6 +128,15 @@ class FloatSpinField(_NumberField):
 
 
 @dataclass(frozen=True, kw_only=True)
+class RangeSliderField(SettingField):
+    """A dual-handle range slider stored as 'low-high' seconds."""
+
+    minimum: int = 0
+    maximum: int = 100
+    step: int = 1
+
+
+@dataclass(frozen=True, kw_only=True)
 class CropField(SettingField):
     pass
 

@@ -184,6 +184,7 @@ class Player(QWidget, ManagersManager):
             "slideshow": [
                 ("mode_changed", "grid.on_slideshow_changed"),
                 ("state_changed", "window_frame.sync_controls_state"),
+                ("settings.auto_slideshow_settings_changed", "reload_auto_settings"),
                 ("video_blocks.video_count_changed", "on_video_count_changed"),
                 ("playlist.playlist_closed", "on_playlist_closed"),
                 ("window_state.closing", "cleanup"),

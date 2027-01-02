@@ -102,6 +102,8 @@ _default_settings = {
     "player/frameless_window": True,
     "player/last_window_geometry": "",
     "player/global_volume": 1.0,
+    "player/auto_slideshow_slide_range": "20-90",
+    "player/auto_slideshow_overview_range": "8-35",
     "player/start_maximized": False,
     "player/start_fullscreen": False,
     # the icon in the tray (the menu bar on macOS), and what goes there

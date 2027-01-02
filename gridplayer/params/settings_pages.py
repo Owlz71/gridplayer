@@ -234,6 +234,18 @@ PAGES = (
                 "player/video_title_in_window",
             ),
             Section(
+                translate("SettingsDialog", "Random Slideshow"),
+                "player/auto_slideshow_slide_range",
+                "player/auto_slideshow_overview_range",
+                Note(
+                    translate(
+                        "SettingsDialog",
+                        "Shorter slideshow durations pair with shorter grid"
+                        " previews; longer durations give a longer grid view.",
+                    )
+                ),
+            ),
+            Section(
                 translate("SettingsDialog", "File Operations"),
                 "player/delete_mode",
                 "player/ask_before_delete",

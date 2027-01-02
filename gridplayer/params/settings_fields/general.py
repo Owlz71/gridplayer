@@ -8,6 +8,7 @@ from gridplayer.params.settings_fields.kinds import (
     KeymapField,
     LanguageField,
     PathField,
+    RangeSliderField,
     SettingField,
     SpinField,
     TextField,
@@ -107,6 +108,31 @@ GENERAL_FIELDS: tuple[SettingField, ...] = (
         settings_key="player/video_title_in_window",
         label=translate("SettingsDialog", "Show the video's name in the window title"),
         tooltip=translate("SettingsDialog", "When only one video is shown."),
+    ),
+    RangeSliderField(
+        settings_key="player/auto_slideshow_slide_range",
+        label=translate("SettingsDialog", "Slideshow duration"),
+        minimum=5,
+        maximum=300,
+        step=5,
+        tooltip=translate(
+            "SettingsDialog",
+            "Random duration range for each slideshow phase before switching"
+            " to the grid view (default 20s - 1m 30s).",
+        ),
+    ),
+    RangeSliderField(
+        settings_key="player/auto_slideshow_overview_range",
+        label=translate("SettingsDialog", "Grid view duration"),
+        minimum=3,
+        maximum=120,
+        step=1,
+        tooltip=translate(
+            "SettingsDialog",
+            "Random duration range for the grid overview preview before"
+            " returning to slideshow (default 8s - 35s). Shorter slideshow"
+            " intervals pair with shorter grid previews.",
+        ),
     ),
     ComboField(
         settings_key="player/delete_mode",

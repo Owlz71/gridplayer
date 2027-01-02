@@ -36,6 +36,10 @@ from gridplayer.utils.layout import FULL_BOX, Box
 from gridplayer.utils.layout.flow_layout import DEFAULT_SHAPE
 from gridplayer.utils.qt import is_modal_open, translate
 from gridplayer.utils.video_library import LibraryVideo, get_video_shape
+from gridplayer.widgets.settings_controls import (
+    format_duration_seconds,
+    parse_range_str,
+)
 from gridplayer.widgets.slideshow_nav import SlideshowNavButton, SlideshowPinButton
 from gridplayer.widgets.slideshow_toast import SlideshowToast
 
@@ -52,10 +56,14 @@ SLIDESHOW_UNPLAYABLE_GRACE_MS = 3000
 SLIDESHOW_STAGGER_BATCH = 4
 SLIDESHOW_STAGGER_INTERVAL_MS = 35
 
-AUTO_SLIDES_MIN = 1
-AUTO_SLIDES_MAX = 3
-AUTO_OVERVIEW_MIN_S = 5.0
-AUTO_OVERVIEW_MAX_S = 30.0
+AUTO_SLIDE_MIN_S = 20.0
+AUTO_SLIDE_MAX_S = 90.0
+AUTO_OVERVIEW_MIN_S = 8.0
+AUTO_OVERVIEW_MAX_S = 35.0
+AUTO_SLIDE_BOUND_MIN = 5
+AUTO_SLIDE_BOUND_MAX = 300
+AUTO_OVERVIEW_BOUND_MIN = 3
+AUTO_OVERVIEW_BOUND_MAX = 120
 AUTO_INTERACTION_GRACE_MS = 2500.0
 
 # Candidate normalized Box layouts for 1, 2, or 3 videos
@@ -247,85 +255,76 @@ def choose_landscape_batch_size(
     return random.choices(ks, weights=weights, k=1)[0]
 
 
-def compute_slide_intensity(slides_played: int, elapsed_ms: float) -> float:
-    """Normalize how long/heavy the just-finished slideshow burst felt (0.0..1.0)."""
-    clamped_count = max(AUTO_SLIDES_MIN, min(AUTO_SLIDES_MAX, int(slides_played)))
-    count_norm = (clamped_count - AUTO_SLIDES_MIN) / float(
-        AUTO_SLIDES_MAX - AUTO_SLIDES_MIN
-    )
-    # ~12s or less feels brief; ~90s+ feels extended
-    dur_norm = max(0.0, min(1.0, (float(elapsed_ms) - 12_000.0) / 78_000.0))
-    return max(0.0, min(1.0, 0.65 * count_norm + 0.35 * dur_norm))
+def choose_auto_slide_duration_s(
+    min_s: float = AUTO_SLIDE_MIN_S,
+    max_s: float = AUTO_SLIDE_MAX_S,
+    last_slide_norm: float | None = None,
+) -> float:
+    """Choose next slideshow phase duration (in seconds) with short/long alternation.
 
-
-def choose_auto_slide_count(last_slide_intensity: float | None) -> int:
-    """Choose next slideshow burst length (1-3 slides) with short/long alternation.
-
-    - After a brief burst, strongly prefer a longer 2-3 slide run.
-    - After a long burst, strongly prefer a shorter 1-2 slide run.
-    - On the first burst or after a medium run, prefer balanced variety.
+    - After a brief slideshow burst, strongly prefer a longer duration.
+    - After a long slideshow burst, strongly prefer a shorter duration.
+    - On the first burst, sample around the middle of [min_s, max_s].
     """
-    counts = (1, 2, 3)
-    if last_slide_intensity is None:
-        weights = (0.25, 0.45, 0.30)
-    elif last_slide_intensity < 0.35:
-        weights = (0.10, 0.35, 0.55)
-    elif last_slide_intensity > 0.65:
-        weights = (0.55, 0.35, 0.10)
+    low = max(float(AUTO_SLIDE_BOUND_MIN), float(min_s))
+    high = max(low, min(float(AUTO_SLIDE_BOUND_MAX), float(max_s)))
+    if high - low < 0.5:
+        return round(low, 1)
+
+    if last_slide_norm is None:
+        mode = (low + high) / 2.0
     else:
-        weights = (0.30, 0.40, 0.30)
-    return random.choices(counts, weights=weights, k=1)[0]
+        prev = max(0.0, min(1.0, float(last_slide_norm)))
+        target = 1.0 - prev
+        mode = low + (high - low) * (0.12 + 0.76 * target)
+
+    return round(max(low, min(high, random.triangular(low, high, mode))), 1)
 
 
 def choose_overview_duration_s(
-    slides_played: int,
-    slide_elapsed_ms: float,
-    last_overview_s: float | None,
+    slide_elapsed_s: float,
+    slide_min_s: float = AUTO_SLIDE_MIN_S,
+    slide_max_s: float = AUTO_SLIDE_MAX_S,
+    overview_min_s: float = AUTO_OVERVIEW_MIN_S,
+    overview_max_s: float = AUTO_OVERVIEW_MAX_S,
+    last_overview_norm: float | None = None,
 ) -> float:
-    """Choose grid overview preview duration (5s-30s) balancing two instincts:
+    """Choose grid overview preview duration proportional to the slideshow burst:
 
-    1. Proportion / preview feel: after just 1 slide, keep the grid glance short
-       (5-12s); after 2 slides use a medium window (10-20s); after 3 slides (or
-       a long slideshow burst), give a richer overview breather (16-30s).
-    2. Anti-fatigue alternation: within that range, bias opposite to the
-       previous overview duration (short follows long, long follows short).
+    - Shorter slideshow intervals -> shorter grid preview (lower end of range).
+    - Longer slideshow intervals -> longer grid view (upper end of range).
+    - Adds light anti-correlation against the previous overview duration for variety.
     """
-    clamped_count = max(AUTO_SLIDES_MIN, min(AUTO_SLIDES_MAX, int(slides_played)))
-    if clamped_count == 1:
-        low, high = 5.0, 12.0
-    elif clamped_count == 2:
-        low, high = 10.0, 20.0
+    ov_low = max(float(AUTO_OVERVIEW_BOUND_MIN), float(overview_min_s))
+    ov_high = max(ov_low, min(float(AUTO_OVERVIEW_BOUND_MAX), float(overview_max_s)))
+    ov_span = ov_high - ov_low
+    if ov_span < 0.5:
+        return round(ov_low, 1)
+
+    sl_low = max(float(AUTO_SLIDE_BOUND_MIN), float(slide_min_s))
+    sl_high = max(sl_low, float(slide_max_s))
+    if sl_high - sl_low < 0.5:
+        slide_norm = 0.5
     else:
-        low, high = 16.0, 30.0
-
-    # If a 1-2 slide burst actually played very long (>70s), nudge range slightly up
-    # while keeping 1-slide bursts clearly brief.
-    if slide_elapsed_ms > 70_000.0:
-        bonus = min(3.5, (slide_elapsed_ms - 70_000.0) / 30_000.0)
-        cap = 14.0 if clamped_count == 1 else AUTO_OVERVIEW_MAX_S
-        low = min(cap - 2.0, low + bonus * 0.5)
-        high = min(cap, high + bonus)
-
-    low = max(AUTO_OVERVIEW_MIN_S, low)
-    high = min(AUTO_OVERVIEW_MAX_S, max(low + 0.5, high))
-
-    if last_overview_s is None:
-        mode = (low + high) / 2.0
-    else:
-        prev_norm = max(
-            0.0,
-            min(
-                1.0,
-                (float(last_overview_s) - AUTO_OVERVIEW_MIN_S)
-                / (AUTO_OVERVIEW_MAX_S - AUTO_OVERVIEW_MIN_S),
-            ),
+        slide_norm = max(
+            0.0, min(1.0, (float(slide_elapsed_s) - sl_low) / (sl_high - sl_low))
         )
-        # Anti-correlated mode: short previous overview -> upper end; long -> lower end
-        target_norm = 1.0 - prev_norm
-        mode = low + (high - low) * (0.15 + 0.70 * target_norm)
 
-    val = random.triangular(low, high, mode)
-    return round(max(AUTO_OVERVIEW_MIN_S, min(AUTO_OVERVIEW_MAX_S, val)), 1)
+    # Correlate sub-window directly with how long the slideshow phase lasted
+    center = ov_low + ov_span * slide_norm
+    half = ov_span * 0.25
+    sub_low = max(ov_low, center - half)
+    sub_high = min(ov_high, max(sub_low + 0.5, center + half))
+
+    if last_overview_norm is None:
+        mode = max(sub_low, min(sub_high, center))
+    else:
+        prev = max(0.0, min(1.0, float(last_overview_norm)))
+        # Keep strong correlation to slide duration, gently nudged opposite last overview
+        nudge = (0.5 - prev) * (sub_high - sub_low) * 0.35
+        mode = max(sub_low, min(sub_high, center + nudge))
+
+    return round(max(ov_low, min(ov_high, random.triangular(sub_low, sub_high, mode))), 1)
 
 
 class SlideshowManager(ManagerBase):
@@ -378,17 +377,21 @@ class SlideshowManager(ManagerBase):
         self._unpause_timer.setInterval(SLIDESHOW_STAGGER_INTERVAL_MS)
         self._unpause_timer.timeout.connect(self._flush_unpause_batch)
 
-        # Random Slideshow Mode: auto-alternates between slideshow bursts (1-3 slides)
-        # and full-grid overview previews (5-30s) with short/long rhythm alternation.
+        # Random Slideshow Mode: auto-alternates between timed slideshow phases
+        # (default 20s-90s) and proportional grid overview previews (default 8s-35s).
         self._auto_cycle_enabled = False
         self._auto_phase = "idle"  # "idle" | "slideshow" | "overview"
-        self._auto_slide_target_count = 2
-        self._auto_slides_completed = 0
+        self._auto_slide_min_s = AUTO_SLIDE_MIN_S
+        self._auto_slide_max_s = AUTO_SLIDE_MAX_S
+        self._auto_overview_min_s = AUTO_OVERVIEW_MIN_S
+        self._auto_overview_max_s = AUTO_OVERVIEW_MAX_S
+        self._auto_slide_target_ms = 45_000.0
         self._auto_slide_phase_ms = 0.0
-        self._auto_overview_target_ms = 12_000.0
+        self._auto_overview_target_ms = 16_000.0
         self._auto_overview_elapsed_ms = 0.0
-        self._auto_last_slide_intensity: float | None = None
-        self._auto_last_overview_s: float | None = None
+        self._auto_last_slide_norm: float | None = None
+        self._auto_last_overview_norm: float | None = None
+        self.reload_auto_settings()
 
         self._tick_timer = QTimer(self)
         self._tick_timer.setInterval(SLIDESHOW_TICK_MS)
@@ -459,6 +462,46 @@ class SlideshowManager(ManagerBase):
         else:
             self.slideshow_on()
 
+    def reload_auto_settings(self) -> None:
+        """Refresh cached Random Slideshow duration ranges from Settings."""
+        store = Settings()
+        sl_low, sl_high = parse_range_str(
+            store.get("player/auto_slideshow_slide_range"),
+            AUTO_SLIDE_BOUND_MIN,
+            AUTO_SLIDE_BOUND_MAX,
+            (int(AUTO_SLIDE_MIN_S), int(AUTO_SLIDE_MAX_S)),
+        )
+        ov_low, ov_high = parse_range_str(
+            store.get("player/auto_slideshow_overview_range"),
+            AUTO_OVERVIEW_BOUND_MIN,
+            AUTO_OVERVIEW_BOUND_MAX,
+            (int(AUTO_OVERVIEW_MIN_S), int(AUTO_OVERVIEW_MAX_S)),
+        )
+        self._auto_slide_min_s = float(sl_low)
+        self._auto_slide_max_s = float(sl_high)
+        self._auto_overview_min_s = float(ov_low)
+        self._auto_overview_max_s = float(ov_high)
+
+        # Clamp any currently active countdown to the updated bounds immediately
+        if self._auto_phase == "slideshow":
+            self._auto_slide_target_ms = max(
+                self._auto_slide_min_s * 1000.0,
+                min(self._auto_slide_max_s * 1000.0, self._auto_slide_target_ms),
+            )
+        elif self._auto_phase == "overview":
+            self._auto_overview_target_ms = max(
+                self._auto_overview_min_s * 1000.0,
+                min(
+                    self._auto_overview_max_s * 1000.0,
+                    self._auto_overview_target_ms,
+                ),
+            )
+
+    def _norm_in_range(self, value_s: float, low_s: float, high_s: float) -> float:
+        if high_s - low_s < 0.5:
+            return 0.5
+        return max(0.0, min(1.0, (value_s - low_s) / (high_s - low_s)))
+
     def toggle_auto_slideshow(self) -> None:
         """Toggle between full-grid view and Random Slideshow Mode.
 
@@ -488,9 +531,10 @@ class SlideshowManager(ManagerBase):
             )
             return
 
+        self.reload_auto_settings()
         self._auto_cycle_enabled = True
-        self._auto_last_slide_intensity = None
-        self._auto_last_overview_s = None
+        self._auto_last_slide_norm = None
+        self._auto_last_overview_norm = None
 
         self._begin_auto_slideshow_phase(
             already_in_slideshow=bool(self._ctx.is_slideshow_mode)
@@ -508,8 +552,18 @@ class SlideshowManager(ManagerBase):
         if self._auto_phase == "slideshow":
             if self._is_frozen:
                 return translate("Window Controls", "Paused (Pinned)")
-            cur = min(self._auto_slides_completed + 1, self._auto_slide_target_count)
-            return f"{cur}/{self._auto_slide_target_count}"
+            rem_s = max(
+                1,
+                int(
+                    (
+                        self._auto_slide_target_ms
+                        - self._auto_slide_phase_ms
+                        + 999.0
+                    )
+                    // 1000.0
+                ),
+            )
+            return format_duration_seconds(rem_s)
         if self._auto_phase == "overview":
             rem_s = max(
                 1,
@@ -522,7 +576,7 @@ class SlideshowManager(ManagerBase):
                     // 1000.0
                 ),
             )
-            return f"{rem_s}s"
+            return format_duration_seconds(rem_s)
         return ""
 
     def _stop_auto_cycle(self, *, notify: bool = False) -> None:
@@ -531,7 +585,6 @@ class SlideshowManager(ManagerBase):
         self._auto_phase = "idle"
         self._auto_timer.stop()
         self._auto_slide_phase_ms = 0.0
-        self._auto_slides_completed = 0
         self._auto_overview_elapsed_ms = 0.0
         if was_enabled:
             if notify:
@@ -544,11 +597,13 @@ class SlideshowManager(ManagerBase):
     def _begin_auto_slideshow_phase(self, *, already_in_slideshow: bool) -> None:
         self._auto_timer.stop()
         self._auto_phase = "slideshow"
-        self._auto_slides_completed = 0
         self._auto_slide_phase_ms = 0.0
-        self._auto_slide_target_count = choose_auto_slide_count(
-            self._auto_last_slide_intensity
+        target_s = choose_auto_slide_duration_s(
+            self._auto_slide_min_s,
+            self._auto_slide_max_s,
+            self._auto_last_slide_norm,
         )
+        self._auto_slide_target_ms = target_s * 1000.0
         if not already_in_slideshow:
             self.slideshow_on(_from_auto=True)
         self.state_changed.emit()
@@ -562,8 +617,8 @@ class SlideshowManager(ManagerBase):
     ) -> None:
         self._auto_phase = "overview"
         self._auto_overview_target_ms = max(
-            AUTO_OVERVIEW_MIN_S * 1000.0,
-            min(AUTO_OVERVIEW_MAX_S * 1000.0, float(overview_s) * 1000.0),
+            self._auto_overview_min_s * 1000.0,
+            min(self._auto_overview_max_s * 1000.0, float(overview_s) * 1000.0),
         )
         self._auto_overview_elapsed_ms = 0.0
 
@@ -620,7 +675,11 @@ class SlideshowManager(ManagerBase):
 
         self._auto_overview_elapsed_ms += SLIDESHOW_TICK_MS
         if self._auto_overview_elapsed_ms >= self._auto_overview_target_ms:
-            self._auto_last_overview_s = self._auto_overview_target_ms / 1000.0
+            self._auto_last_overview_norm = self._norm_in_range(
+                self._auto_overview_target_ms / 1000.0,
+                self._auto_overview_min_s,
+                self._auto_overview_max_s,
+            )
             self._begin_auto_slideshow_phase(already_in_slideshow=False)
 
     def start_library_random(self, entries: list[LibraryVideo]) -> None:
@@ -751,17 +810,19 @@ class SlideshowManager(ManagerBase):
         if not _from_auto and self._auto_cycle_enabled:
             if self._auto_phase == "overview":
                 self._auto_timer.stop()
-                watched_s = max(
-                    AUTO_OVERVIEW_MIN_S,
-                    min(AUTO_OVERVIEW_MAX_S, self._auto_overview_elapsed_ms / 1000.0),
+                self._auto_last_overview_norm = self._norm_in_range(
+                    self._auto_overview_elapsed_ms / 1000.0,
+                    self._auto_overview_min_s,
+                    self._auto_overview_max_s,
                 )
-                self._auto_last_overview_s = watched_s
             self._auto_phase = "slideshow"
-            self._auto_slides_completed = 0
             self._auto_slide_phase_ms = 0.0
-            self._auto_slide_target_count = choose_auto_slide_count(
-                self._auto_last_slide_intensity
+            target_s = choose_auto_slide_duration_s(
+                self._auto_slide_min_s,
+                self._auto_slide_max_s,
+                self._auto_last_slide_norm,
             )
+            self._auto_slide_target_ms = target_s * 1000.0
 
         # If currently viewing a single video full-window, start slideshow from it
         start_video_id: str | None = None
@@ -896,12 +957,19 @@ class SlideshowManager(ManagerBase):
         # grid view early, seamlessly transition into the overview preview phase.
         if not _from_auto and self._auto_cycle_enabled:
             if self._ctx.video_blocks:
-                played = max(1, self._auto_slides_completed + 1)
-                self._auto_last_slide_intensity = compute_slide_intensity(
-                    played, self._auto_slide_phase_ms
+                elapsed_s = self._auto_slide_phase_ms / 1000.0
+                self._auto_last_slide_norm = self._norm_in_range(
+                    elapsed_s,
+                    self._auto_slide_min_s,
+                    self._auto_slide_max_s,
                 )
                 overview_s = choose_overview_duration_s(
-                    played, self._auto_slide_phase_ms, self._auto_last_overview_s
+                    elapsed_s,
+                    self._auto_slide_min_s,
+                    self._auto_slide_max_s,
+                    self._auto_overview_min_s,
+                    self._auto_overview_max_s,
+                    self._auto_last_overview_norm,
                 )
                 self._enter_auto_overview_phase(
                     overview_s, already_in_overview=True
@@ -1360,24 +1428,27 @@ class SlideshowManager(ManagerBase):
 
         if any_playing and self._auto_cycle_enabled and self._auto_phase == "slideshow":
             self._auto_slide_phase_ms += SLIDESHOW_TICK_MS
+            if self._auto_slide_phase_ms >= self._auto_slide_target_ms:
+                elapsed_s = self._auto_slide_phase_ms / 1000.0
+                self._auto_last_slide_norm = self._norm_in_range(
+                    elapsed_s,
+                    self._auto_slide_min_s,
+                    self._auto_slide_max_s,
+                )
+                overview_s = choose_overview_duration_s(
+                    elapsed_s,
+                    self._auto_slide_min_s,
+                    self._auto_slide_max_s,
+                    self._auto_overview_min_s,
+                    self._auto_overview_max_s,
+                    self._auto_last_overview_norm,
+                )
+                self._enter_auto_overview_phase(
+                    overview_s, clear_resume_batch=True
+                )
+                return
 
         if all_done and not any_still_loading:
-            if self._auto_cycle_enabled and self._auto_phase == "slideshow":
-                self._auto_slides_completed += 1
-                if self._auto_slides_completed >= self._auto_slide_target_count:
-                    self._auto_last_slide_intensity = compute_slide_intensity(
-                        self._auto_slides_completed, self._auto_slide_phase_ms
-                    )
-                    overview_s = choose_overview_duration_s(
-                        self._auto_slides_completed,
-                        self._auto_slide_phase_ms,
-                        self._auto_last_overview_s,
-                    )
-                    self._enter_auto_overview_phase(
-                        overview_s, clear_resume_batch=True
-                    )
-                    return
-                self.state_changed.emit()
             self.next_slide()
 
     def _ensure_nav_buttons(

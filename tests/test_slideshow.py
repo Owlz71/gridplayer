@@ -765,34 +765,56 @@ def test_auto_rhythm_alternates_short_and_long_and_scales_overview():
     from gridplayer.player.managers.slideshow import (
         AUTO_OVERVIEW_MAX_S,
         AUTO_OVERVIEW_MIN_S,
-        choose_auto_slide_count,
+        AUTO_SLIDE_MAX_S,
+        AUTO_SLIDE_MIN_S,
+        choose_auto_slide_duration_s,
         choose_overview_duration_s,
     )
 
     state = random.getstate()
     random.seed(42)
     try:
-        after_short = [choose_auto_slide_count(0.1) for _ in range(200)]
-        after_long = [choose_auto_slide_count(0.9) for _ in range(200)]
-        assert all(1 <= c <= 3 for c in after_short + after_long)
+        # Short slideshow burst -> next slideshow strongly biases longer; and vice versa
+        after_short = [
+            choose_auto_slide_duration_s(AUTO_SLIDE_MIN_S, AUTO_SLIDE_MAX_S, 0.1)
+            for _ in range(200)
+        ]
+        after_long = [
+            choose_auto_slide_duration_s(AUTO_SLIDE_MIN_S, AUTO_SLIDE_MAX_S, 0.9)
+            for _ in range(200)
+        ]
+        assert all(
+            AUTO_SLIDE_MIN_S <= d <= AUTO_SLIDE_MAX_S for d in after_short + after_long
+        )
         assert sum(after_short) / len(after_short) > sum(after_long) / len(after_long)
 
-        ov_1 = [choose_overview_duration_s(1, 15_000, None) for _ in range(200)]
-        ov_3 = [choose_overview_duration_s(3, 60_000, None) for _ in range(200)]
-        assert all(AUTO_OVERVIEW_MIN_S <= v <= 12.0 for v in ov_1)
-        assert all(16.0 <= v <= AUTO_OVERVIEW_MAX_S for v in ov_3)
-        assert sum(ov_1) / len(ov_1) < sum(ov_3) / len(ov_3)
-
-        # Anti-correlated alternation within the same slide count
-        ov_after_short = [
-            choose_overview_duration_s(2, 30_000, 6.0) for _ in range(200)
+        # Shorter slideshow duration -> shorter grid preview; longer -> longer grid view
+        ov_short = [
+            choose_overview_duration_s(
+                22.0,
+                AUTO_SLIDE_MIN_S,
+                AUTO_SLIDE_MAX_S,
+                AUTO_OVERVIEW_MIN_S,
+                AUTO_OVERVIEW_MAX_S,
+                None,
+            )
+            for _ in range(200)
         ]
-        ov_after_long = [
-            choose_overview_duration_s(2, 30_000, 28.0) for _ in range(200)
+        ov_long = [
+            choose_overview_duration_s(
+                88.0,
+                AUTO_SLIDE_MIN_S,
+                AUTO_SLIDE_MAX_S,
+                AUTO_OVERVIEW_MIN_S,
+                AUTO_OVERVIEW_MAX_S,
+                None,
+            )
+            for _ in range(200)
         ]
-        assert sum(ov_after_short) / len(ov_after_short) > sum(ov_after_long) / len(
-            ov_after_long
+        assert all(
+            AUTO_OVERVIEW_MIN_S <= v <= AUTO_OVERVIEW_MAX_S for v in ov_short + ov_long
         )
+        assert sum(ov_short) / len(ov_short) < sum(ov_long) / len(ov_long)
     finally:
         random.setstate(state)
 
@@ -808,12 +830,12 @@ def test_auto_slideshow_alternates_between_slideshow_and_overview(monkeypatch):
     ]
     parent, manager = _make_slideshow(blocks, width=800, height=600)
     monkeypatch.setattr(
-        "gridplayer.player.managers.slideshow.choose_auto_slide_count",
-        lambda _last: 2,
+        "gridplayer.player.managers.slideshow.choose_auto_slide_duration_s",
+        lambda *_args: 20.0,
     )
     monkeypatch.setattr(
         "gridplayer.player.managers.slideshow.choose_overview_duration_s",
-        lambda _cnt, _ms, _last: 6.0,
+        lambda *_args: 8.0,
     )
     monkeypatch.setattr(
         "gridplayer.player.managers.slideshow.is_modal_open",
@@ -825,21 +847,19 @@ def test_auto_slideshow_alternates_between_slideshow_and_overview(monkeypatch):
         assert manager._auto_cycle_enabled is True
         assert manager._ctx.is_slideshow_mode is True
         assert manager._auto_phase == "slideshow"
-        assert manager._auto_slide_target_count == 2
+        assert manager._auto_slide_target_ms == 20_000.0
 
-        # Finish slide 1 -> stays in slideshow and advances to slide 2
+        # Mid-phase slide completion advances slides while staying in slideshow
         first_slide = list(manager._current_ids)
         for vid in first_slide:
             manager._elapsed_ms[vid] = 999_999.0
         manager._on_tick()
         assert manager._ctx.is_slideshow_mode is True
-        assert manager._auto_slides_completed == 1
         second_slide = list(manager._current_ids)
         assert second_slide != first_slide
 
-        # Finish slide 2 -> hits target count (2), enters grid overview for 6s
-        for vid in second_slide:
-            manager._elapsed_ms[vid] = 999_999.0
+        # Reaching target slideshow duration (20s) enters grid overview for 8s
+        manager._auto_slide_phase_ms = 20_000.0
         manager._on_tick()
         assert manager._ctx.is_slideshow_mode is False
         assert manager._auto_cycle_enabled is True
@@ -853,11 +873,11 @@ def test_auto_slideshow_alternates_between_slideshow_and_overview(monkeypatch):
         manager._on_auto_overview_tick()
         assert manager._auto_overview_elapsed_ms == elapsed_before
 
-        # Resume videos and tick through the 6s overview -> automatically returns
+        # Resume videos and tick through the 8s overview -> automatically returns
         # to slideshow with a fresh slide (not repeating second_slide)
         for b in blocks:
             b.set_pause(False)
-        ticks_needed = int(6000 / SLIDESHOW_TICK_MS) + 2
+        ticks_needed = int(8000 / SLIDESHOW_TICK_MS) + 2
         for _ in range(ticks_needed):
             if manager._ctx.is_slideshow_mode:
                 break
@@ -879,12 +899,12 @@ def test_auto_slideshow_respects_pin_and_manual_view_switch(monkeypatch):
     ]
     parent, manager = _make_slideshow(blocks, width=800, height=600)
     monkeypatch.setattr(
-        "gridplayer.player.managers.slideshow.choose_auto_slide_count",
-        lambda _last: 1,
+        "gridplayer.player.managers.slideshow.choose_auto_slide_duration_s",
+        lambda *_args: 20.0,
     )
     monkeypatch.setattr(
         "gridplayer.player.managers.slideshow.choose_overview_duration_s",
-        lambda _cnt, _ms, _last: 8.0,
+        lambda *_args: 8.0,
     )
 
     try:
@@ -893,8 +913,7 @@ def test_auto_slideshow_respects_pin_and_manual_view_switch(monkeypatch):
 
         # Pinning current slide freezes auto-switch to overview
         manager.toggle_pin()
-        for vid in manager._current_ids:
-            manager._elapsed_ms[vid] = 999_999.0
+        manager._auto_slide_phase_ms = 999_999.0
         manager._on_tick()
         assert manager._ctx.is_slideshow_mode is True
         assert manager._auto_phase == "slideshow"
@@ -1019,3 +1038,22 @@ def test_slideshow_off_staggers_unpause_on_dense_grid():
     finally:
         manager.cleanup()
         parent.close()
+
+
+def test_range_slider_formats_and_clamps_values():
+    from gridplayer.widgets.settings_controls import RangeSlider
+
+    slider = RangeSlider(5, 300, step=5)
+    try:
+        slider.set_value_str("20-90")
+        assert slider.value_str() == "20-90"
+        assert slider.formatted_text() == "20s - 1m 30s"
+
+        slider.set_value_str("120-30")  # reversed -> auto-sorted
+        assert slider.value_str() == "30-120"
+        assert slider.formatted_text() == "30s - 2m"
+
+        slider.set_value_str("1-999")  # out of bounds -> clamped
+        assert slider.value_str() == "5-300"
+    finally:
+        slider.close()

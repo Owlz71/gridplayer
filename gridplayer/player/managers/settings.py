@@ -19,6 +19,10 @@ from gridplayer.utils.video_driver import is_mpv_gl_output, qt_platform_for
 # what puts the tray icon up and takes the taskbar button away; the rest are
 # read as they are needed
 TRAY_SETTINGS = ("player/tray_icon", "player/hide_taskbar")
+AUTO_SLIDESHOW_SETTINGS = (
+    "player/auto_slideshow_slide_range",
+    "player/auto_slideshow_overview_range",
+)
 
 
 class SettingsManager(ManagerBase):
@@ -54,6 +58,7 @@ class SettingsManager(ManagerBase):
     sponsorblock_changed = pyqtSignal()
     tray_settings_changed = pyqtSignal()
     background_changed = pyqtSignal()
+    auto_slideshow_settings_changed = pyqtSignal()
 
     @property
     def commands(self):
@@ -174,6 +179,9 @@ class SettingsManager(ManagerBase):
         # what the playlist doesn't pick itself; read where it is put
         if self._setting_changes(previous_settings, BACKGROUND_SETTINGS):
             self.background_changed.emit()
+
+        if self._setting_changes(previous_settings, AUTO_SLIDESHOW_SETTINGS):
+            self.auto_slideshow_settings_changed.emit()
 
         if self._is_setting_changed(previous_settings, "player/color_scheme"):
             apply_theme()
